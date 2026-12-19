@@ -1,0 +1,495 @@
+// SPDX-License-Identifier: Apache-2.0
+use ash::vk;
+use cedryuflow::{
+    cedryu_create, cedryu_destroy, cedryu_dispatch, CedryuDispatchInfo, CedryuHostInfo,
+    CEDRYU_ABI_VERSION,
+};
+use std::env;
+use std::ffi::CStr;
+use std::fs::File;
+use std::io::Write;
+use std::time::Instant;
+
+struct BenchConfig {
+    profile: u32,
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+    frames: u32,
+    mode: u32,
+    flow_scale: f32, // 0.0 = 自動依顯存分級
+    osd: bool,
+    dump_ppm: bool,
+}
+
+fn parse_args() -> BenchConfig {
+    let mut cfg = BenchConfig {
+        profile: 0,
+        src_w: 1920,
+        src_h: 1080,
+        dst_w: 0,
+        dst_h: 0,
+        frames: 60,
+        mode: 0,
+        flow_scale: 0.0,
+        osd: true,
+        dump_ppm: false,
+    };
+
+    let args: Vec<String> = env::args().collect();
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--profile" if i + 1 < args.len() => {
+                i += 1;
+                cfg.profile = match args[i].as_str() {
+                    "amd" => 1,
+                    "nvidia" => 2,
+                    "universal" => 3,
+                    _ => 0,
+                };
+            }
+            "--width" if i + 1 < args.len() => { i += 1; cfg.src_w = args[i].parse().unwrap_or(1920); }
+            "--height" if i + 1 < args.len() => { i += 1; cfg.src_h = args[i].parse().unwrap_or(1080); }
+            "--dst-width" if i + 1 < args.len() => { i += 1; cfg.dst_w = args[i].parse().unwrap_or(0); }
+            "--dst-height" if i + 1 < args.len() => { i += 1; cfg.dst_h = args[i].parse().unwrap_or(0); }
+            "--frames" if i + 1 < args.len() => { i += 1; cfg.frames = args[i].parse().unwrap_or(60); }
+            "--flow-scale" if i + 1 < args.len() => { i += 1; cfg.flow_scale = args[i].parse().unwrap_or(0.0); }
+            "--mode" if i + 1 < args.len() => {
+                i += 1;
+                cfg.mode = if args[i] == "extrap" { 1 } else { 0 };
+            }
+            "--no-osd" => cfg.osd = false,
+            "--dump-ppm" => cfg.dump_ppm = true,
+            _ => {}
+        }
+        i += 1;
+    }
+    if cfg.dst_w == 0 { cfg.dst_w = cfg.src_w; }
+    if cfg.dst_h == 0 { cfg.dst_h = cfg.src_h; }
+    cfg
+}
+
+fn generate_test_frame(w: u32, h: u32, shift_x: i32) -> Vec<u8> {
+    let mut buf = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let idx = ((y * w + x) * 4) as usize;
+            let sx = x as i32 - shift_x;
+            let checker = (((sx >> 5) ^ (y as i32 >> 5)) & 1) != 0;
+            let mut r = if checker { 48u8 } else { 28u8 };
+            let mut g = ((y * 120) / h.max(1)) as u8 + 24;
+            let mut b = if checker { 92u8 } else { 64u8 };
+
+            let cx = (w as i32 / 2) + shift_x;
+            let cy = h as i32 / 2;
+            let dx = x as i32 - cx;
+            let dy = y as i32 - cy;
+            let rad = (h as i32 / 7).max(24);
+            if dx * dx + dy * dy < rad * rad {
+                r = 240;
+                g = 150;
+                b = 55;
+            }
+
+            if x >= 40 && x < 280 && y >= h.saturating_sub(64) && y < h.saturating_sub(40) {
+                r = 225;
+                g = 45;
+                b = 65;
+            }
+
+            buf[idx] = r;
+            buf[idx + 1] = g;
+            buf[idx + 2] = b;
+            buf[idx + 3] = 255;
+        }
+    }
+    buf
+}
+
+fn find_mem_type(instance: &ash::Instance, pdev: vk::PhysicalDevice, bits: u32, flags: vk::MemoryPropertyFlags) -> u32 {
+    let props = unsafe { instance.get_physical_device_memory_properties(pdev) };
+    for i in 0..props.memory_type_count {
+        if (bits & (1 << i)) != 0 && props.memory_types[i as usize].property_flags.contains(flags) {
+            return i;
+        }
+    }
+    panic!("No suitable memory type");
+}
+
+fn create_test_image(
+    instance: &ash::Instance,
+    pdev: vk::PhysicalDevice,
+    device: &ash::Device,
+    w: u32,
+    h: u32,
+    usage: vk::ImageUsageFlags,
+) -> (vk::Image, vk::DeviceMemory, vk::ImageView) {
+    unsafe {
+        let img = device
+            .create_image(
+                &vk::ImageCreateInfo::default()
+                    .image_type(vk::ImageType::TYPE_2D)
+                    .format(vk::Format::R8G8B8A8_UNORM)
+                    .extent(vk::Extent3D { width: w, height: h, depth: 1 })
+                    .mip_levels(1)
+                    .array_layers(1)
+                    .samples(vk::SampleCountFlags::TYPE_1)
+                    .tiling(vk::ImageTiling::OPTIMAL)
+                    .usage(usage)
+                    .initial_layout(vk::ImageLayout::UNDEFINED),
+                None,
+            )
+            .expect("create_image");
+        let req = device.get_image_memory_requirements(img);
+        let mem = device
+            .allocate_memory(
+                &vk::MemoryAllocateInfo::default()
+                    .allocation_size(req.size)
+                    .memory_type_index(find_mem_type(instance, pdev, req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)),
+                None,
+            )
+            .expect("allocate_memory");
+        device.bind_image_memory(img, mem, 0).expect("bind_image_memory");
+        let view = device
+            .create_image_view(
+                &vk::ImageViewCreateInfo::default()
+                    .image(img)
+                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .format(vk::Format::R8G8B8A8_UNORM)
+                    .subresource_range(
+                        vk::ImageSubresourceRange::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .level_count(1)
+                            .layer_count(1),
+                    ),
+                None,
+            )
+            .expect("create_image_view");
+        (img, mem, view)
+    }
+}
+
+fn write_ppm(path: &str, w: u32, h: u32, rgba: &[u8]) {
+    let mut f = File::create(path).expect("create ppm");
+    writeln!(f, "P6\n{w} {h}\n255").unwrap();
+    let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+    for px in rgba.chunks_exact(4) {
+        rgb.extend_from_slice(&px[0..3]);
+    }
+    f.write_all(&rgb).unwrap();
+}
+
+fn main() {
+    let cfg = parse_args();
+    println!("=== Cedryu Flow v0.1.0-Mater Optimized Benchmark ===");
+
+    unsafe {
+        let entry = ash::Entry::load().expect("Failed to load Vulkan loader");
+        let app_name = CStr::from_bytes_with_nul(b"cedryu-bench\0").unwrap();
+        let app_info = vk::ApplicationInfo::default()
+            .application_name(app_name)
+            .api_version(vk::API_VERSION_1_3);
+        let instance = entry
+            .create_instance(&vk::InstanceCreateInfo::default().application_info(&app_info), None)
+            .expect("create_instance failed");
+
+        let pdevs = instance.enumerate_physical_devices().expect("enumerate_physical_devices");
+        let pdev = *pdevs
+            .iter()
+            .max_by_key(|&&d| match instance.get_physical_device_properties(d).device_type {
+                vk::PhysicalDeviceType::DISCRETE_GPU => 3,
+                vk::PhysicalDeviceType::INTEGRATED_GPU => 2,
+                _ => 1,
+            })
+            .expect("No Vulkan GPU found");
+
+        let props = instance.get_physical_device_properties(pdev);
+        let qfams = instance.get_physical_device_queue_family_properties(pdev);
+        let (q_idx, q_props) = qfams
+            .iter()
+            .enumerate()
+            .find(|(_, q)| q.queue_flags.contains(vk::QueueFlags::COMPUTE | vk::QueueFlags::GRAPHICS))
+            .or_else(|| qfams.iter().enumerate().find(|(_, q)| q.queue_flags.contains(vk::QueueFlags::COMPUTE)))
+            .expect("No compute queue found");
+
+        let mut features13 = vk::PhysicalDeviceVulkan13Features::default().synchronization2(true);
+        let prio = [1.0f32];
+        let q_ci = [vk::DeviceQueueCreateInfo::default()
+            .queue_family_index(q_idx as u32)
+            .queue_priorities(&prio)];
+        let device = instance
+            .create_device(
+                pdev,
+                &vk::DeviceCreateInfo::default()
+                    .queue_create_infos(&q_ci)
+                    .push_next(&mut features13),
+                None,
+            )
+            .expect("create_device failed");
+
+        let queue = device.get_device_queue(q_idx as u32, 0);
+        let pool = device
+            .create_command_pool(
+                &vk::CommandPoolCreateInfo::default()
+                    .queue_family_index(q_idx as u32)
+                    .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
+                None,
+            )
+            .unwrap();
+        let cmd = device
+            .allocate_command_buffers(
+                &vk::CommandBufferAllocateInfo::default()
+                    .command_pool(pool)
+                    .level(vk::CommandBufferLevel::PRIMARY)
+                    .command_buffer_count(1),
+            )
+            .unwrap()[0];
+        let fence = device.create_fence(&vk::FenceCreateInfo::default(), None).unwrap();
+
+        let has_timestamps = q_props.timestamp_valid_bits > 0 && props.limits.timestamp_period > 0.0;
+        let query_pool = if has_timestamps {
+            Some(
+                device
+                    .create_query_pool(
+                        &vk::QueryPoolCreateInfo::default()
+                            .query_type(vk::QueryType::TIMESTAMP)
+                            .query_count(4),
+                        None,
+                    )
+                    .unwrap(),
+            )
+        } else {
+            None
+        };
+
+        let src_usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::TRANSFER_SRC;
+        let dst_usage = vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_SRC;
+        let (f0_img, f0_mem, f0_view) = create_test_image(&instance, pdev, &device, cfg.src_w, cfg.src_h, src_usage);
+        let (f1_img, f1_mem, f1_view) = create_test_image(&instance, pdev, &device, cfg.src_w, cfg.src_h, src_usage);
+        let (f2_img, f2_mem, f2_view) = create_test_image(&instance, pdev, &device, cfg.src_w, cfg.src_h, src_usage);
+        let (dst_img, dst_mem, dst_view) = create_test_image(&instance, pdev, &device, cfg.dst_w, cfg.dst_h, dst_usage);
+
+        let max_bytes = ((cfg.src_w * cfg.src_h).max(cfg.dst_w * cfg.dst_h) * 4) as vk::DeviceSize;
+        let stg_buf = device
+            .create_buffer(
+                &vk::BufferCreateInfo::default()
+                    .size(max_bytes)
+                    .usage(vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST),
+                None,
+            )
+            .unwrap();
+        let stg_req = device.get_buffer_memory_requirements(stg_buf);
+        let stg_mem = device
+            .allocate_memory(
+                &vk::MemoryAllocateInfo::default()
+                    .allocation_size(stg_req.size)
+                    .memory_type_index(find_mem_type(
+                        &instance, pdev, stg_req.memory_type_bits,
+                        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+                    )),
+                None,
+            )
+            .unwrap();
+        device.bind_buffer_memory(stg_buf, stg_mem, 0).unwrap();
+        let stg_ptr = device.map_memory(stg_mem, 0, max_bytes, vk::MemoryMapFlags::empty()).unwrap() as *mut u8;
+
+        // 3 幀連續正向位移 (-24 -> 0 -> +24)，真實模擬遊戲運鏡並讓時間先驗正確收斂
+        let f0_data = generate_test_frame(cfg.src_w, cfg.src_h, -24);
+        let f1_data = generate_test_frame(cfg.src_w, cfg.src_h, 0);
+        let f2_data = generate_test_frame(cfg.src_w, cfg.src_h, 24);
+
+        let upload = |img: vk::Image, data: &[u8]| {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), stg_ptr, data.len());
+            device.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).unwrap();
+            let b_dst = [vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::TOP_OF_PIPE)
+                .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+                .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .image(img)
+                .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1))];
+            device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&b_dst));
+            let copy = [vk::BufferImageCopy::default()
+                .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
+                .image_extent(vk::Extent3D { width: cfg.src_w, height: cfg.src_h, depth: 1 })];
+            device.cmd_copy_buffer_to_image(cmd, stg_buf, img, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &copy);
+            let b_read = [vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+                .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+                .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+                .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                .image(img)
+                .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1))];
+            device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&b_read));
+            device.end_command_buffer(cmd).unwrap();
+            device.queue_submit(queue, &[vk::SubmitInfo::default().command_buffers(&[cmd])], fence).unwrap();
+            device.wait_for_fences(&[fence], true, u64::MAX).unwrap();
+            device.reset_fences(&[fence]).unwrap();
+        };
+
+        upload(f0_img, &f0_data);
+        upload(f1_img, &f1_data);
+        upload(f2_img, &f2_data);
+
+        device.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).unwrap();
+        let b_out = [vk::ImageMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::TOP_OF_PIPE)
+            .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+            .dst_access_mask(vk::AccessFlags2::SHADER_STORAGE_WRITE)
+            .old_layout(vk::ImageLayout::UNDEFINED)
+            .new_layout(vk::ImageLayout::GENERAL)
+            .image(dst_img)
+            .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1))];
+        device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&b_out));
+        device.end_command_buffer(cmd).unwrap();
+        device.queue_submit(queue, &[vk::SubmitInfo::default().command_buffers(&[cmd])], fence).unwrap();
+        device.wait_for_fences(&[fence], true, u64::MAX).unwrap();
+        device.reset_fences(&[fence]).unwrap();
+
+        let host = CedryuHostInfo {
+            abi_version: CEDRYU_ABI_VERSION,
+            instance: instance.handle(),
+            physical_device: pdev,
+            device: device.handle(),
+            compute_queue: queue,
+            compute_queue_family: q_idx as u32,
+            ofa_queue: vk::Queue::null(),
+            ofa_queue_family: vk::QUEUE_FAMILY_IGNORED,
+            max_width: cfg.src_w,
+            max_height: cfg.src_h,
+            requested_profile: cfg.profile,
+            flow_scale: cfg.flow_scale,
+        };
+        let ctx = cedryu_create(&host);
+        assert!(!ctx.is_null(), "cedryu_create returned null");
+
+        let flags = if cfg.osd { 1u32 } else { 0u32 };
+        let run_step = |src_img, src_view, alpha: f32, is_new: u32| -> f64 {
+            let t0 = Instant::now();
+            device.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).unwrap();
+            if let Some(qp) = query_pool {
+                device.cmd_reset_query_pool(cmd, qp, 0, 2);
+                device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, qp, 0);
+            }
+            let d = CedryuDispatchInfo {
+                cmd,
+                src_image: src_img,
+                src_view,
+                dst_image: dst_img,
+                dst_view,
+                src_width: cfg.src_w,
+                src_height: cfg.src_h,
+                dst_width: cfg.dst_w,
+                dst_height: cfg.dst_h,
+                alpha,
+                is_new_frame: is_new,
+                mode: cfg.mode,
+                color_profile: 0,
+                paper_white_nits: 240.0,
+                sharpness: 0.30,
+                flags,
+            };
+            let res = cedryu_dispatch(ctx, &d);
+            assert_eq!(res, vk::Result::SUCCESS, "cedryu_dispatch failed: {res:?}");
+            if let Some(qp) = query_pool {
+                device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, qp, 1);
+            }
+            device.end_command_buffer(cmd).unwrap();
+            device.queue_submit(queue, &[vk::SubmitInfo::default().command_buffers(&[cmd])], fence).unwrap();
+            device.wait_for_fences(&[fence], true, u64::MAX).unwrap();
+            device.reset_fences(&[fence]).unwrap();
+
+            if let Some(qp) = query_pool {
+                let mut ts = [0u64; 2];
+                device
+                    .get_query_pool_results(qp, 0, &mut ts, vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT)
+                    .unwrap();
+                (ts[1].saturating_sub(ts[0]) as f64) * (props.limits.timestamp_period as f64) / 1_000_000.0
+            } else {
+                t0.elapsed().as_secs_f64() * 1000.0
+            }
+        };
+
+        let seq = [(f0_img, f0_view), (f1_img, f1_view), (f2_img, f2_view)];
+        for &(si, sv) in &seq {
+            run_step(si, sv, 1.0, 1);
+        }
+
+        let mut sum_new_ms = 0.0;
+        let mut sum_interp_ms = 0.0;
+        for i in 0..cfg.frames {
+            let (si, sv) = seq[(i as usize) % 3];
+            sum_new_ms += run_step(si, sv, 1.0, 1);
+            sum_interp_ms += run_step(si, sv, 0.5, 0);
+        }
+
+        let avg_new = sum_new_ms / cfg.frames as f64;
+        let avg_interp = sum_interp_ms / cfg.frames as f64;
+        let avg_pair_per_out = (avg_new + avg_interp) * 0.5;
+        let pass12_est = (avg_new - avg_interp).max(0.0);
+
+        println!(
+            "Resolution : {}x{} -> {}x{} (Upscale: {})",
+            cfg.src_w, cfg.src_h, cfg.dst_w, cfg.dst_h,
+            if cfg.dst_w != cfg.src_w || cfg.dst_h != cfg.src_h { "Smart 2-Tier" } else { "OFF (Zero-Branch)" }
+        );
+        println!("New Frame (Pass 1+2+3) : {:.3} ms  (Est. Pass 1+2: {:.3} ms)", avg_new, pass12_est);
+        println!("VBlank Interp (Pass 3) : {:.3} ms", avg_interp);
+        println!("2x Avg GPU Cost / Out  : {:.3} ms  (Max Engine Throughput: {:.0} FPS)", avg_pair_per_out, 1000.0 / avg_pair_per_out.max(0.01));
+
+        if cfg.dump_ppm {
+            // 連續 3 幀正向運鏡 (-24 -> 0 -> +24)，讓 HUD 鎖定與時間先驗完全收斂後擷取中間幀
+            for _ in 0..2 {
+                run_step(f0_img, f0_view, 1.0, 1);
+                run_step(f1_img, f1_view, 1.0, 1);
+                run_step(f2_img, f2_view, 1.0, 1);
+            }
+            run_step(f2_img, f2_view, 0.5, 0);
+
+            device.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).unwrap();
+            let b_src = [vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+                .src_access_mask(vk::AccessFlags2::SHADER_STORAGE_WRITE)
+                .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+                .dst_access_mask(vk::AccessFlags2::TRANSFER_READ)
+                .old_layout(vk::ImageLayout::GENERAL)
+                .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                .image(dst_img)
+                .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1))];
+            device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&b_src));
+            let copy = [vk::BufferImageCopy::default()
+                .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
+                .image_extent(vk::Extent3D { width: cfg.dst_w, height: cfg.dst_h, depth: 1 })];
+            device.cmd_copy_image_to_buffer(cmd, dst_img, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, stg_buf, &copy);
+            device.end_command_buffer(cmd).unwrap();
+            device.queue_submit(queue, &[vk::SubmitInfo::default().command_buffers(&[cmd])], fence).unwrap();
+            device.wait_for_fences(&[fence], true, u64::MAX).unwrap();
+
+            let out_slice = std::slice::from_raw_parts(stg_ptr, (cfg.dst_w * cfg.dst_h * 4) as usize);
+            write_ppm("cedryu_f1.ppm", cfg.src_w, cfg.src_h, &f1_data);
+            write_ppm("cedryu_f2.ppm", cfg.src_w, cfg.src_h, &f2_data);
+            write_ppm("cedryu_interp_05.ppm", cfg.dst_w, cfg.dst_h, out_slice);
+            println!("Saved PPM snapshots: cedryu_f1.ppm, cedryu_f2.ppm, cedryu_interp_05.ppm");
+        }
+
+        cedryu_destroy(ctx);
+        device.unmap_memory(stg_mem);
+        device.destroy_buffer(stg_buf, None);
+        device.free_memory(stg_mem, None);
+        for (i, m, v) in [(f0_img, f0_mem, f0_view), (f1_img, f1_mem, f1_view), (f2_img, f2_mem, f2_view), (dst_img, dst_mem, dst_view)] {
+            device.destroy_image_view(v, None);
+            device.destroy_image(i, None);
+            device.free_memory(m, None);
+        }
+        if let Some(qp) = query_pool { device.destroy_query_pool(qp, None); }
+        device.destroy_fence(fence, None);
+        device.destroy_command_pool(pool, None);
+        device.destroy_device(None);
+        instance.destroy_instance(None);
+    }
+}
