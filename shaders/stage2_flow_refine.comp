@@ -25,11 +25,13 @@ layout(set = 0, binding = 14) uniform sampler2D  u_PrevHudTex;
 layout(set = 0, binding = 17) uniform sampler2D  u_PrevFeatUnormTex;
 layout(set = 0, binding = 18) uniform sampler2D  u_CurrFeatUnormTex;
 
-shared float s_L_curr[18][18];
-shared vec2  s_v_l2[4][4];
-shared vec2  s_v_l1[8][8];
-shared vec4  s_flow[16][16];   // xy: flow, z: L_curr, w: hud_conf
-shared float s_conf[16][16];   // 邊緣梯度可信度權重 (供同色擴散破除純色孔徑陷阱)
+shared vec3  s_lab_curr[18][19];
+shared uint  s_feat_curr[18][19];
+shared vec2  s_v_l2[4][5];
+shared vec2  s_v_l2_sm[4][5];
+shared vec2  s_v_l1[8][9];
+shared vec4  s_flow[16][17];
+shared float s_conf[16][17];
 
 #if defined(USE_SUBGROUP)
 shared uint  s_sg_div[32];
@@ -45,7 +47,10 @@ uvec4 fetch_lod(usampler2D tex, ivec2 p, int lod, ivec2 lim) {
     return texelFetch(tex, clamp(p, ivec2(0), lim - 1), lod);
 }
 
-// 5-Tap 十字區塊比對 (消除單像素雜訊與純色邊界滑移)
+uvec4 unpack_feat_u32(uint p) {
+    return uvec4(p & 255u, (p >> 8u) & 255u, (p >> 16u) & 255u, p >> 24u);
+}
+
 float patch_cost_5tap(ivec2 p, ivec2 q, int lod, ivec2 lim) {
     float c = feat_match_cost(fetch_lod(u_CurrFeatTex, p, lod, lim),
                               fetch_lod(u_PrevFeatTex, q, lod, lim)) * 2.0;
@@ -60,19 +65,74 @@ float patch_cost_5tap(ivec2 p, ivec2 q, int lod, ivec2 lim) {
     return c * (1.0 / 6.0);
 }
 
-// 零額外顯存 UNORM 別名視圖：單指令硬體雙線性採樣前一幀 Oklab 亮度
-float fetch_prev_L_hw(vec2 pos, vec2 inv_flow) {
-    return textureLod(u_PrevFeatUnormTex, (pos + 0.5) * inv_flow, 0.0).r;
+// L0 專用：CurrFeat 全部命中 Shared Memory，紋理讀取直接減半
+float patch_cost_5tap_l0(int lx, int ly, ivec2 q, ivec2 lim) {
+    int sx = lx + 1, sy = ly + 1;
+    float c = feat_match_cost(unpack_feat_u32(s_feat_curr[sy][sx]),
+                              fetch_lod(u_PrevFeatTex, q, 0, lim)) * 2.0;
+    c += feat_match_cost(unpack_feat_u32(s_feat_curr[sy][sx + 1]),
+                         fetch_lod(u_PrevFeatTex, q + ivec2( 1, 0), 0, lim));
+    c += feat_match_cost(unpack_feat_u32(s_feat_curr[sy][sx - 1]),
+                         fetch_lod(u_PrevFeatTex, q + ivec2(-1, 0), 0, lim));
+    c += feat_match_cost(unpack_feat_u32(s_feat_curr[sy + 1][sx]),
+                         fetch_lod(u_PrevFeatTex, q + ivec2( 0, 1), 0, lim));
+    c += feat_match_cost(unpack_feat_u32(s_feat_curr[sy - 1][sx]),
+                         fetch_lod(u_PrevFeatTex, q + ivec2( 0,-1), 0, lim));
+    return c * (1.0 / 6.0);
 }
 
-vec2 median3x3_vec2(vec2 v[9]) {
-    for (int i = 0; i < 5; ++i) {
-        for (int j = i + 1; j < 9; ++j) {
-            if (v[j].x < v[i].x) { float t = v[i].x; v[i].x = v[j].x; v[j].x = t; }
-            if (v[j].y < v[i].y) { float t = v[i].y; v[i].y = v[j].y; v[j].y = t; }
-        }
-    }
-    return v[4];
+// 13-tap 5x5 稀疏視窗：顯著提升粗層紋理鎖定率、降低周期格線誤鎖
+float patch_cost_13tap_r2(ivec2 p, ivec2 q, int lod, ivec2 lim) {
+    float c = feat_match_cost(fetch_lod(u_CurrFeatTex, p, lod, lim),
+                              fetch_lod(u_PrevFeatTex, q, lod, lim)) * 2.0;
+    c += feat_match_cost(fetch_lod(u_CurrFeatTex, p + ivec2( 1, 0), lod, lim),
+                         fetch_lod(u_PrevFeatTex, q + ivec2( 1, 0), lod, lim));
+    c += feat_match_cost(fetch_lod(u_CurrFeatTex, p + ivec2(-1, 0), lod, lim),
+                         fetch_lod(u_PrevFeatTex, q + ivec2(-1, 0), lod, lim));
+    c += feat_match_cost(fetch_lod(u_CurrFeatTex, p + ivec2( 0, 1), lod, lim),
+                         fetch_lod(u_PrevFeatTex, q + ivec2( 0, 1), lod, lim));
+    c += feat_match_cost(fetch_lod(u_CurrFeatTex, p + ivec2( 0,-1), lod, lim),
+                         fetch_lod(u_PrevFeatTex, q + ivec2( 0,-1), lod, lim));
+    c += feat_match_cost(fetch_lod(u_CurrFeatTex, p + ivec2( 1, 1), lod, lim),
+                         fetch_lod(u_PrevFeatTex, q + ivec2( 1, 1), lod, lim));
+    c += feat_match_cost(fetch_lod(u_CurrFeatTex, p + ivec2(-1, 1), lod, lim),
+                         fetch_lod(u_PrevFeatTex, q + ivec2(-1, 1), lod, lim));
+    c += feat_match_cost(fetch_lod(u_CurrFeatTex, p + ivec2( 1,-1), lod, lim),
+                         fetch_lod(u_PrevFeatTex, q + ivec2( 1,-1), lod, lim));
+    c += feat_match_cost(fetch_lod(u_CurrFeatTex, p + ivec2(-1,-1), lod, lim),
+                         fetch_lod(u_PrevFeatTex, q + ivec2(-1,-1), lod, lim));
+    c += feat_match_cost(fetch_lod(u_CurrFeatTex, p + ivec2( 2, 0), lod, lim),
+                         fetch_lod(u_PrevFeatTex, q + ivec2( 2, 0), lod, lim));
+    c += feat_match_cost(fetch_lod(u_CurrFeatTex, p + ivec2(-2, 0), lod, lim),
+                         fetch_lod(u_PrevFeatTex, q + ivec2(-2, 0), lod, lim));
+    c += feat_match_cost(fetch_lod(u_CurrFeatTex, p + ivec2( 0, 2), lod, lim),
+                         fetch_lod(u_PrevFeatTex, q + ivec2( 0, 2), lod, lim));
+    c += feat_match_cost(fetch_lod(u_CurrFeatTex, p + ivec2( 0,-2), lod, lim),
+                         fetch_lod(u_PrevFeatTex, q + ivec2( 0,-2), lod, lim));
+    return c * (1.0 / 14.0);
+}
+
+vec3 fetch_prev_lab_hw(vec2 pos, vec2 inv_flow) {
+    return textureLod(u_PrevFeatUnormTex, (pos + 0.5) * inv_flow, 0.0).rgb;
+}
+
+#define SORT2_V2(a, b) { vec2 _mn = min(a, b); b = max(a, b); a = _mn; }
+vec2 median3x3_vec2(vec2 v0, vec2 v1, vec2 v2, vec2 v3, vec2 v4, vec2 v5, vec2 v6, vec2 v7, vec2 v8) {
+    SORT2_V2(v1, v2); SORT2_V2(v0, v1); SORT2_V2(v1, v2);
+    SORT2_V2(v4, v5); SORT2_V2(v3, v4); SORT2_V2(v4, v5);
+    SORT2_V2(v7, v8); SORT2_V2(v6, v7); SORT2_V2(v7, v8);
+    v6 = max(max(v0, v3), v6);
+    v2 = min(min(v2, v5), v8);
+    SORT2_V2(v4, v7); SORT2_V2(v1, v4); SORT2_V2(v4, v7);
+    return max(min(v2, v4), min(max(v2, v4), v6));
+}
+
+float l2_reg(vec2 v, vec2 prior) {
+    return 0.0016 * length(v - prior) + 0.0005 * length(v);
+}
+
+float l1_reg(vec2 v, vec2 prior) {
+    return 0.0005 * length(v - prior) + 0.0002 * length(v);
 }
 
 void main() {
@@ -85,14 +145,17 @@ void main() {
     uint tid = gl_LocalInvocationIndex;
     bool in_bounds = (gid.x < flow_size.x && gid.y < flow_size.y);
 
-    // 預載 18x18 當前幀亮度至 LDS (供梯度、LK 結構張量與 HUD 偵測零延遲共用)
     for (uint i = tid; i < 324u; i += 256u) {
         int hy = int(i / 18u);
         int hx = int(i % 18u);
         ivec2 p = clamp(wg_origin + ivec2(hx - 1, hy - 1), ivec2(0), flow_size - 1);
-        s_L_curr[hy][hx] = float(texelFetch(u_CurrFeatTex, p, 0).r) * (1.0 / 255.0);
+        uvec4 ft = texelFetch(u_CurrFeatTex, p, 0);
+        s_lab_curr[hy][hx] = vec3(ft.rgb) * (1.0 / 255.0);
+        s_feat_curr[hy][hx] = ft.r | (ft.g << 8u) | (ft.b << 16u) | (ft.a << 24u);
     }
+    barrier();
 
+    vec3 lab_c = s_lab_curr[ly + 1][lx + 1];
     ivec2 l1_size = max(flow_size >> 1, ivec2(1));
     ivec2 l2_size = max(flow_size >> 2, ivec2(1));
     vec2 uv = (vec2(clamp(gid, ivec2(0), flow_size - 1)) + 0.5) * inv_flow;
@@ -101,135 +164,278 @@ void main() {
     float match_conf = 1.0;
 
     if (USE_OFA_INPUT == 1u) {
-        barrier();
         v_bwd = texture(u_OfaFlowTex, uv).xy * 0.5;
         float cost_norm = clamp(texture(u_OfaCostTex, uv).r, 0.0, 1.0);
         match_conf = clamp(1.0 - cost_norm * 1.4, 0.0, 1.0);
     } else {
         vec2 input_prior = unpackHalf2x16(pc.input_vel_f16);
+        const vec2 nb8[8] = vec2[8](
+            vec2( 1.0,  0.0), vec2(-1.0,  0.0), vec2( 0.0,  1.0), vec2( 0.0, -1.0),
+            vec2( 1.0,  1.0), vec2(-1.0,  1.0), vec2( 1.0, -1.0), vec2(-1.0, -1.0)
+        );
 
-        // =====================================================================
-        // [協作 L2] 僅由 16 執行緒計算 4x4 L2 區塊 (省下 16 倍冗餘運算)
-        // =====================================================================
-        if (lx < 4 && ly < 4) {
-            ivec2 p2 = (wg_origin >> 2) + ivec2(lx, ly);
-            vec2 uv2 = (vec2(clamp(p2, ivec2(0), l2_size - 1)) + 0.5) / vec2(l2_size);
-            vec2 prior_l2 = texture(u_PrevFlowTex, uv2).xy * 0.25;
-            vec2 cands[3] = vec2[3](round(prior_l2), vec2(0.0), round(input_prior * 0.25));
+        // ============================================================
+        // [並行 L2] 128 執行緒 (16 像素 x 8 通道) 同時評估種子與 8 方向
+        // ============================================================
+        uint p2_idx = tid >> 3u;
+        uint l2_lane = tid & 7u;
+        ivec2 p2 = (wg_origin >> 2) + ivec2(int(p2_idx & 3u), int(p2_idx >> 2u));
+        vec2 inv_l2 = 1.0 / vec2(l2_size);
+        vec2 uv2 = (vec2(clamp(p2, ivec2(0), l2_size - 1)) + 0.5) * inv_l2;
+        vec2 prior_l2 = vec2(0.0);
 
-            vec2 best_v = cands[0];
-            float best_cost = 1e9;
-            for (int c = 0; c < 3; ++c) {
-                float reg = (c == 0) ? 0.0 : 0.0004 * length(cands[c] - prior_l2);
-                float cost = patch_cost_5tap(p2, p2 + ivec2(cands[c]), 2, l2_size) + reg;
-                if (cost < best_cost) { best_cost = cost; best_v = cands[c]; }
-            }
-
-            // 兩步菱形搜尋 (±2 再 ±1，覆蓋大位移甩槍)
-            const vec2 step2[8] = vec2[8](
-                vec2( 2.0,  0.0), vec2(-2.0,  0.0), vec2( 0.0,  2.0), vec2( 0.0, -2.0),
-                vec2( 1.0,  1.0), vec2(-1.0,  1.0), vec2( 1.0, -1.0), vec2(-1.0, -1.0)
-            );
-            vec2 base2 = best_v;
-            for (int s = 0; s < 8; ++s) {
-                vec2 cand = base2 + step2[s];
-                float cost = patch_cost_5tap(p2, p2 + ivec2(cand), 2, l2_size)
-                           + 0.0002 * length(cand - prior_l2);
-                if (cost < best_cost) { best_cost = cost; best_v = cand; }
-            }
-            const vec2 step1[4] = vec2[4](
-                vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)
-            );
-            base2 = best_v;
-            for (int s = 0; s < 4; ++s) {
-                vec2 cand = base2 + step1[s];
-                float cost = patch_cost_5tap(p2, p2 + ivec2(cand), 2, l2_size)
-                           + 0.0002 * length(cand - prior_l2);
-                if (cost < best_cost) { best_cost = cost; best_v = cand; }
-            }
-            s_v_l2[ly][lx] = best_v;
+        if (tid < 128u) {
+            prior_l2 = texture(u_PrevFlowTex, uv2).xy * 0.25;
+            vec2 cand = vec2(0.0);
+            if      (l2_lane == 1u) cand = round(prior_l2);
+            else if (l2_lane == 2u) cand = round(input_prior * 0.25);
+            else if (l2_lane == 3u) cand = round(texture(u_PrevFlowTex, clamp(uv2 + vec2( 4.0,  0.0) * inv_l2, 0.0, 1.0)).xy * 0.25);
+            else if (l2_lane == 4u) cand = round(texture(u_PrevFlowTex, clamp(uv2 + vec2(-4.0,  0.0) * inv_l2, 0.0, 1.0)).xy * 0.25);
+            else if (l2_lane == 5u) cand = round(texture(u_PrevFlowTex, clamp(uv2 + vec2( 0.0,  4.0) * inv_l2, 0.0, 1.0)).xy * 0.25);
+            else if (l2_lane == 6u) cand = round(texture(u_PrevFlowTex, clamp(uv2 + vec2( 0.0, -4.0) * inv_l2, 0.0, 1.0)).xy * 0.25);
+            else if (l2_lane == 7u) cand = round(texture(u_PrevFlowTex, clamp(uv2 + vec2( 0.0, -8.0) * inv_l2, 0.0, 1.0)).xy * 0.25);
+            float cost = patch_cost_13tap_r2(p2, p2 + ivec2(cand), 2, l2_size) + l2_reg(cand, prior_l2);
+            s_flow[p2_idx][l2_lane] = vec4(cand, cost, 0.0);
         }
         barrier();
 
-        // =====================================================================
-        // [協作 L1] 僅由 64 執行緒計算 8x8 L1 區塊 (含 5 個 L2 空間鄰域候選傳播)
-        // =====================================================================
-        if (lx < 8 && ly < 8) {
-            ivec2 p1 = (wg_origin >> 1) + ivec2(lx, ly);
-            int px2 = lx >> 1, py2 = ly >> 1;
-            vec2 l2_cands[5] = vec2[5](
-                s_v_l2[py2][px2] * 2.0,
-                s_v_l2[py2][max(px2 - 1, 0)] * 2.0,
-                s_v_l2[py2][min(px2 + 1, 3)] * 2.0,
-                s_v_l2[max(py2 - 1, 0)][px2] * 2.0,
-                s_v_l2[min(py2 + 1, 3)][px2] * 2.0
-            );
-
-            vec2 best_v = l2_cands[0];
-            float best_cost = 1e9;
-            for (int c = 0; c < 5; ++c) {
-                float cost = patch_cost_5tap(p1, p1 + ivec2(l2_cands[c]), 1, l1_size);
-                if (cost < best_cost) { best_cost = cost; best_v = l2_cands[c]; }
+        if (tid < 16u) {
+            vec4 best = s_flow[tid][0];
+            for (int k = 1; k < 8; ++k) {
+                vec4 c = s_flow[tid][k];
+                if (c.z < best.z) best = c;
             }
+            s_flow[tid][8] = vec4(best.xy, best.z, 1.0);
+        }
+        barrier();
 
-            uvec4 curr_l1 = fetch_lod(u_CurrFeatTex, p1, 1, l1_size);
-            vec2 base1 = best_v;
-            best_cost = feat_match_cost(curr_l1, fetch_lod(u_PrevFeatTex, p1 + ivec2(base1), 1, l1_size));
-            for (int dy = -1; dy <= 1; ++dy) {
-                for (int dx = -1; dx <= 1; ++dx) {
-                    if (dx == 0 && dy == 0) continue;
-                    vec2 cand = base1 + vec2(dx, dy);
-                    float cost = feat_match_cost(curr_l1, fetch_lod(u_PrevFeatTex, p1 + ivec2(cand), 1, l1_size)) + 0.0003;
-                    if (cost < best_cost) { best_cost = cost; best_v = cand; }
+        // 條件 step=2 遠距探索 (8 方向同時評估)
+        if (tid < 128u) {
+            vec4 cur = s_flow[p2_idx][8];
+            if (cur.z > 0.022) {
+                vec2 cand = cur.xy + nb8[l2_lane] * 2.0;
+                float cost = patch_cost_13tap_r2(p2, p2 + ivec2(cand), 2, l2_size) + l2_reg(cand, prior_l2);
+                s_flow[p2_idx][l2_lane] = vec4(cand, cost, 0.0);
+            } else {
+                s_flow[p2_idx][l2_lane] = vec4(cur.xy, 1e9, 0.0);
+            }
+        }
+        barrier();
+
+        if (tid < 16u) {
+            vec4 best = s_flow[tid][8];
+            for (int k = 0; k < 8; ++k) {
+                vec4 c = s_flow[tid][k];
+                if (c.z < best.z) best = c;
+            }
+            s_flow[tid][8] = vec4(best.xy, best.z, 1.0);
+        }
+        barrier();
+
+        // 2 輪 step=1 8 方向並行收斂
+        for (int pass = 0; pass < 2; ++pass) {
+            if (tid < 128u) {
+                vec4 cur = s_flow[p2_idx][8];
+                if (cur.w > 0.5) {
+                    vec2 cand = cur.xy + nb8[l2_lane];
+                    float cost = patch_cost_13tap_r2(p2, p2 + ivec2(cand), 2, l2_size) + l2_reg(cand, prior_l2);
+                    s_flow[p2_idx][l2_lane] = vec4(cand, cost, 0.0);
+                } else {
+                    s_flow[p2_idx][l2_lane] = vec4(cur.xy, 1e9, 0.0);
                 }
             }
-            s_v_l1[ly][lx] = best_v;
+            barrier();
+
+            if (tid < 16u) {
+                vec4 best = s_flow[tid][8];
+                bool imp = false;
+                for (int k = 0; k < 8; ++k) {
+                    vec4 c = s_flow[tid][k];
+                    if (c.z < best.z) { best = c; imp = true; }
+                }
+                s_flow[tid][8] = vec4(best.xy, best.z, imp ? 1.0 : 0.0);
+            }
+            barrier();
+        }
+
+        if (tid < 16u) {
+            s_v_l2[tid >> 2u][tid & 3u] = s_flow[tid][8].xy;
         }
         barrier();
 
-        // =====================================================================
-        // [精細 L0] 256 執行緒：5 鄰域 L1 邊界俐落選路 + 3x3 精化 + HW 雙線性 LK
-        // =====================================================================
-        uvec4 curr_l0 = fetch_lod(u_CurrFeatTex, gid, 0, flow_size);
+        // [並行 L2 抗飛點] 32 執行緒同時比較 v_self 與 v_med2
+        if (tid < 32u) {
+            uint pid = tid >> 1u;
+            uint side = tid & 1u;
+            int lx2 = int(pid & 3u);
+            int ly2 = int(pid >> 2u);
+            ivec2 p2m = (wg_origin >> 2) + ivec2(lx2, ly2);
+            int xm2 = max(lx2 - 1, 0), xp2 = min(lx2 + 1, 3);
+            int ym2 = max(ly2 - 1, 0), yp2 = min(ly2 + 1, 3);
+            vec2 v_self = s_v_l2[ly2][lx2];
+            vec2 v_med2 = median3x3_vec2(
+                s_v_l2[ym2][xm2], s_v_l2[ym2][lx2], s_v_l2[ym2][xp2],
+                s_v_l2[ly2][xm2], v_self,           s_v_l2[ly2][xp2],
+                s_v_l2[yp2][xm2], s_v_l2[yp2][lx2], s_v_l2[yp2][xp2]
+            );
+            if (any(notEqual(v_med2, v_self))) {
+                vec2 tv = (side == 0u) ? v_self : v_med2;
+                float c = patch_cost_13tap_r2(p2m, p2m + ivec2(tv), 2, l2_size);
+                s_flow[pid][side] = vec4(tv, c, 1.0);
+            } else {
+                s_flow[pid][side] = vec4(v_self, 0.0, 0.0);
+            }
+        }
+        barrier();
+
+        if (tid < 16u) {
+            vec4 f0 = s_flow[tid][0];
+            vec4 f1 = s_flow[tid][1];
+            vec2 out_v2 = (f0.w > 0.5 && f1.z <= f0.z + 0.008) ? f1.xy : f0.xy;
+            s_v_l2_sm[tid >> 2u][tid & 3u] = out_v2;
+        }
+        barrier();
+
+        // ============================================================
+        // [全滿並行 L1] 256 執行緒 (64 像素 x 4 通道)，每執行緒只跑 2 候選
+        // ============================================================
+        uint p1_idx = tid >> 2u;
+        uint l1_lane = tid & 3u;
+        int lx1 = int(p1_idx & 7u);
+        int ly1 = int(p1_idx >> 3u);
+        ivec2 p1 = (wg_origin >> 1) + ivec2(lx1, ly1);
+        vec2 uv1 = (vec2(clamp(p1, ivec2(0), l1_size - 1)) + 0.5) / vec2(l1_size);
+        vec2 prior_l1 = texture(u_PrevFlowTex, uv1).xy * 0.5;
+        int px2 = lx1 >> 1, py2 = ly1 >> 1;
+
+        vec2 cA, cB;
+        if (l1_lane == 0u) {
+            cA = s_v_l2_sm[py2][px2] * 2.0;
+            cB = round(prior_l1);
+        } else if (l1_lane == 1u) {
+            cA = s_v_l2_sm[py2][max(px2 - 1, 0)] * 2.0;
+            cB = vec2(0.0);
+        } else if (l1_lane == 2u) {
+            cA = s_v_l2_sm[py2][min(px2 + 1, 3)] * 2.0;
+            cB = s_v_l2_sm[max(py2 - 1, 0)][px2] * 2.0;
+        } else {
+            cA = s_v_l2_sm[min(py2 + 1, 3)][px2] * 2.0;
+            cB = round(input_prior * 0.5);
+        }
+
+        vec2 best_l1 = cA;
+        float best_l1_cost = patch_cost_5tap(p1, p1 + ivec2(cA), 1, l1_size) + l1_reg(cA, prior_l1);
+        if (any(notEqual(cB, cA))) {
+            float costB = patch_cost_5tap(p1, p1 + ivec2(cB), 1, l1_size) + l1_reg(cB, prior_l1);
+            if (costB < best_l1_cost) { best_l1_cost = costB; best_l1 = cB; }
+        }
+        uint l1_row = p1_idx >> 2u;
+        uint l1_col = (p1_idx & 3u) * 4u + l1_lane;
+        s_flow[l1_row][l1_col] = vec4(best_l1, best_l1_cost, 0.0);
+        barrier();
+
+        if (tid < 64u) {
+            uint r = tid >> 2u;
+            uint bc = (tid & 3u) * 4u;
+            vec4 best = s_flow[r][bc];
+            for (uint k = 1u; k < 4u; ++k) {
+                vec4 c = s_flow[r][bc + k];
+                if (c.z < best.z) best = c;
+            }
+            s_v_l1[tid >> 3u][tid & 7u] = best.xy;
+            s_conf[tid >> 3u][tid & 7u] = best.z;
+        }
+        barrier();
+
+        for (int pass = 0; pass < 2; ++pass) {
+            float cur_cost = s_conf[ly1][lx1];
+            vec2 base1 = s_v_l1[ly1][lx1];
+            if (cur_cost > 0.006) {
+                vec2 d0 = base1 + nb8[l1_lane * 2u];
+                vec2 d1 = base1 + nb8[l1_lane * 2u + 1u];
+                float c0 = patch_cost_5tap(p1, p1 + ivec2(d0), 1, l1_size) + l1_reg(d0, prior_l1);
+                float c1 = patch_cost_5tap(p1, p1 + ivec2(d1), 1, l1_size) + l1_reg(d1, prior_l1);
+                s_flow[l1_row][l1_col] = (c1 < c0) ? vec4(d1, c1, 0.0) : vec4(d0, c0, 0.0);
+            } else {
+                s_flow[l1_row][l1_col] = vec4(base1, 1e9, 0.0);
+            }
+            barrier();
+
+            if (tid < 64u) {
+                uint r = tid >> 2u;
+                uint bc = (tid & 3u) * 4u;
+                float best_c = s_conf[tid >> 3u][tid & 7u];
+                vec2 best_v1 = s_v_l1[tid >> 3u][tid & 7u];
+                bool imp = false;
+                for (uint k = 0u; k < 4u; ++k) {
+                    vec4 c = s_flow[r][bc + k];
+                    if (c.z < best_c) { best_c = c.z; best_v1 = c.xy; imp = true; }
+                }
+                s_v_l1[tid >> 3u][tid & 7u] = best_v1;
+                s_conf[tid >> 3u][tid & 7u] = imp ? best_c : 0.0;
+            }
+            barrier();
+        }
+
+        // ============================================================
+        // [精細 L0] Shared Memory 5-Tap + 1px 鄰域傳播 + 8 鄰域微調
+        // ============================================================
         int px1 = lx >> 1, py1 = ly >> 1;
-        vec2 l1_cands[5] = vec2[5](
-            s_v_l1[py1][px1] * 2.0,
+        vec2 c0 = s_v_l1[py1][px1] * 2.0;
+        vec2 best_v = c0;
+        float best_cost = patch_cost_5tap_l0(lx, ly, gid + ivec2(c0), flow_size) + 0.00012 * length(c0);
+
+        vec2 l1_nb[4] = vec2[4](
             s_v_l1[py1][max(px1 - 1, 0)] * 2.0,
             s_v_l1[py1][min(px1 + 1, 7)] * 2.0,
             s_v_l1[max(py1 - 1, 0)][px1] * 2.0,
             s_v_l1[min(py1 + 1, 7)][px1] * 2.0
         );
-
-        vec2 best_v = l1_cands[0];
-        float best_cost = 1e9;
-        for (int c = 0; c < 5; ++c) {
-            float cost = feat_match_cost(curr_l0, fetch_lod(u_PrevFeatTex, gid + ivec2(l1_cands[c]), 0, flow_size));
-            if (cost < best_cost) { best_cost = cost; best_v = l1_cands[c]; }
-        }
-
-        vec2 base0 = best_v;
-        for (int dy = -1; dy <= 1; ++dy) {
-            for (int dx = -1; dx <= 1; ++dx) {
-                if (dx == 0 && dy == 0) continue;
-                vec2 cand = base0 + vec2(dx, dy);
-                float cost = feat_match_cost(curr_l0, fetch_lod(u_PrevFeatTex, gid + ivec2(cand), 0, flow_size)) + 0.0002;
-                if (cost < best_cost) { best_cost = cost; best_v = cand; }
+        for (int c = 0; c < 4; ++c) {
+            if (any(notEqual(l1_nb[c], best_v))) {
+                float cost = patch_cost_5tap_l0(lx, ly, gid + ivec2(l1_nb[c]), flow_size) + 0.00012 * length(l1_nb[c]);
+                if (cost < best_cost) { best_cost = cost; best_v = l1_nb[c]; }
             }
         }
 
-        // 硬體雙線性 UNORM 加速亞像素精化 (5 次硬體取樣完成 3x3 LK 結構張量)
-        float L_curr = s_L_curr[ly + 1][lx + 1];
-        vec2 qp = vec2(gid) + best_v;
-        float it_c = fetch_prev_L_hw(qp, inv_flow) - L_curr;
+        s_flow[ly][lx] = vec4(best_v, 0.0, 0.0);
+        barrier();
+
+        int xm1 = max(lx - 1, 0), xp1 = min(lx + 1, 15);
+        int ym1 = max(ly - 1, 0), yp1 = min(ly + 1, 15);
+        vec2 px_nb[4] = vec2[4](
+            s_flow[ym1][lx].xy, s_flow[yp1][lx].xy,
+            s_flow[ly][xm1].xy, s_flow[ly][xp1].xy
+        );
+        for (int c = 0; c < 4; ++c) {
+            if (any(notEqual(px_nb[c], best_v))) {
+                float cost = patch_cost_5tap_l0(lx, ly, gid + ivec2(px_nb[c]), flow_size) + 0.00012 * length(px_nb[c]);
+                if (cost < best_cost) { best_cost = cost; best_v = px_nb[c]; }
+            }
+        }
+
+        if (best_cost > 0.006) {
+            vec2 base0 = best_v;
+            for (int s = 0; s < 8; ++s) {
+                vec2 cand = base0 + nb8[s];
+                float cost = patch_cost_5tap_l0(lx, ly, gid + ivec2(cand), flow_size) + 0.0002 + 0.00012 * length(cand);
+                if (cost < best_cost) { best_cost = cost; best_v = cand; }
+            }
+        }
+        best_cost = max(best_cost - 0.00012 * length(best_v), 0.0);
+
+        // 雙迭代 3 通道 Oklab 邊緣導引雙邊 Lucas-Kanade 亞像素求解器
         vec2 sub = vec2(0.0);
+        int lk_iters = (QUALITY_TIER == 1u) ? 2 : 1;
+        for (int iter = 0; iter < lk_iters; ++iter) {
+            vec2 qp = vec2(gid) + best_v + sub;
+            vec3 it_c = fetch_prev_lab_hw(qp, inv_flow) - lab_c;
+            vec3 it_r = fetch_prev_lab_hw(qp + vec2( 1.0,  0.0), inv_flow) - s_lab_curr[ly + 1][lx + 2];
+            vec3 it_l = fetch_prev_lab_hw(qp + vec2(-1.0,  0.0), inv_flow) - s_lab_curr[ly + 1][lx];
+            vec3 it_d = fetch_prev_lab_hw(qp + vec2( 0.0,  1.0), inv_flow) - s_lab_curr[ly + 2][lx + 1];
+            vec3 it_u = fetch_prev_lab_hw(qp + vec2( 0.0, -1.0), inv_flow) - s_lab_curr[ly][lx + 1];
 
-        if (QUALITY_TIER == 1u) {
-            float it_r = fetch_prev_L_hw(qp + vec2( 1.0,  0.0), inv_flow) - s_L_curr[ly + 1][lx + 2];
-            float it_l = fetch_prev_L_hw(qp + vec2(-1.0,  0.0), inv_flow) - s_L_curr[ly + 1][lx];
-            float it_d = fetch_prev_L_hw(qp + vec2( 0.0,  1.0), inv_flow) - s_L_curr[ly + 2][lx + 1];
-            float it_u = fetch_prev_L_hw(qp + vec2( 0.0, -1.0), inv_flow) - s_L_curr[ly][lx + 1];
-
-            float it_grid[9] = float[9](
+            vec3 it_grid[9] = vec3[9](
                 0.5 * (it_l + it_u), it_u, 0.5 * (it_r + it_u),
                 it_l,                it_c, it_r,
                 0.5 * (it_l + it_d), it_d, 0.5 * (it_r + it_d)
@@ -243,106 +449,126 @@ void main() {
                 for (int dx = -1; dx <= 1; ++dx) {
                     int cx = lx + 1 + dx;
                     int cxm = max(cx - 1, 0), cxp = min(cx + 1, 17);
-                    float gx = 0.5 * (s_L_curr[cy][cxp] - s_L_curr[cy][cxm]);
-                    float gy = 0.5 * (s_L_curr[cyp][cx] - s_L_curr[cym][cx]);
-                    float it = it_grid[idx9++];
-                    a00 += gx * gx; a01 += gx * gy; a11 += gy * gy;
-                    b0 -= gx * it; b1 -= gy * it;
+                    vec3 dcol = s_lab_curr[cy][cx] - lab_c;
+                    float edge_w = exp2(-dot(dcol, dcol) * 45.0);
+                    vec3 gx = 0.5 * (s_lab_curr[cy][cxp] - s_lab_curr[cy][cxm]);
+                    vec3 gy = 0.5 * (s_lab_curr[cyp][cx] - s_lab_curr[cym][cx]);
+                    vec3 it = it_grid[idx9++];
+                    const vec3 ch_w = vec3(1.0, 0.65, 0.65);
+                    a00 += edge_w * dot(gx * gx, ch_w);
+                    a01 += edge_w * dot(gx * gy, ch_w);
+                    a11 += edge_w * dot(gy * gy, ch_w);
+                    b0  -= edge_w * dot(gx * it, ch_w);
+                    b1  -= edge_w * dot(gy * it, ch_w);
                 }
             }
             float det = a00 * a11 - a01 * a01;
             if (det > 1e-5) {
-                sub = clamp(vec2(a11 * b0 - a01 * b1, a00 * b1 - a01 * b0) / det, vec2(-0.5), vec2(0.5));
+                vec2 delta = clamp(vec2(a11 * b0 - a01 * b1, a00 * b1 - a01 * b0) / det, vec2(-0.55), vec2(0.55));
+                sub = clamp(sub + delta, vec2(-0.85), vec2(0.85));
             }
-        } else {
-            float gx = 0.5 * (s_L_curr[ly + 1][lx + 2] - s_L_curr[ly + 1][lx]);
-            float gy = 0.5 * (s_L_curr[ly + 2][lx + 1] - s_L_curr[ly][lx + 1]);
-            sub = clamp(-it_c * vec2(gx, gy) / (gx * gx + gy * gy + 0.015), vec2(-0.5), vec2(0.5));
         }
 
         v_bwd = best_v + sub;
         match_conf = clamp(1.0 - best_cost * 2.2, 0.0, 1.0);
     }
 
-    float L_curr = s_L_curr[ly + 1][lx + 1];
+    float L_curr = lab_c.x;
     float L_prev0 = float(fetch_lod(u_PrevFeatTex, gid, 0, flow_size).r) * (1.0 / 255.0);
+    float L_prev_w = fetch_prev_lab_hw(vec2(gid) + v_bwd, inv_flow).x;
 
     vec2 warped_prev_flow = texture(u_PrevFlowTex, clamp(uv + v_bwd * inv_flow, 0.0, 1.0)).xy;
-    float fb_conf = exp(-length(v_bwd - warped_prev_flow) * 0.25);
+    float fb_conf = exp2(-length(v_bwd - warped_prev_flow) * 0.3607);
     float combined_conf = match_conf * mix(0.45, 1.0, fb_conf);
 
-    // 時空指紋 HUD 鎖定
-    float grad_c = abs(s_L_curr[ly + 1][lx + 2] - s_L_curr[ly + 1][lx])
-                 + abs(s_L_curr[ly + 2][lx + 1] - s_L_curr[ly][lx + 1]);
+    float grad_c = abs(s_lab_curr[ly + 1][lx + 2].x - s_lab_curr[ly + 1][lx].x)
+                 + abs(s_lab_curr[ly + 2][lx + 1].x - s_lab_curr[ly][lx + 1].x);
     float diff_L0 = abs(L_curr - L_prev0);
+    float warp_diff_L0 = abs(L_curr - L_prev_w);
     float prev_hud = texture(u_PrevHudTex, uv).r;
 
-    float hud_conf = prev_hud * 0.97;
-    if (diff_L0 >= 0.08) {
-        hud_conf = max(0.0, prev_hud - 0.40);
-    } else if (length(v_bwd) > 1.0 && grad_c > 0.055 && diff_L0 < 0.015) {
+    float hud_conf = prev_hud * 0.96;
+    bool moving_cand = (dot(v_bwd, v_bwd) > 0.64);
+    bool static_wins = (diff_L0 < 0.012) && (warp_diff_L0 > diff_L0 + 0.010);
+    if (diff_L0 >= 0.045) {
+        hud_conf = max(0.0, prev_hud - 0.45);
+    } else if (diff_L0 < 0.012 && prev_hud >= 0.35 && !moving_cand) {
+        hud_conf = min(1.0, prev_hud + 0.05);
+    } else if (static_wins && (moving_cand || grad_c > 0.030)) {
+        hud_conf = min(1.0, prev_hud + 0.30);
+    } else if (grad_c > 0.045 && diff_L0 < 0.012 && prev_hud >= 0.15) {
         hud_conf = min(1.0, prev_hud + 0.25);
     }
 
     float hud_thresh = unpackHalf2x16(pc.sharp_hud_f16).y;
     if (hud_conf >= hud_thresh) v_bwd = vec2(0.0);
 
-    // 梯度信心權重：邊界可靠運動優先填補同色純色內部，消除孔徑縮水
     float grad_rel = mix(0.15, 1.0, smoothstep(0.01, 0.06, grad_c)) * match_conf;
+    barrier();
     s_flow[ly][lx] = vec4(v_bwd, L_curr, hud_conf);
     s_conf[ly][lx] = grad_rel;
     barrier();
 
-    // Pass A: 3x3 中值濾波 + 同色信心加權雙邊擴散 + HUD 斷流牆
-    vec2 med_arr[9];
-    int k = 0;
-    for (int dy = -1; dy <= 1; ++dy)
-        for (int dx = -1; dx <= 1; ++dx)
-            med_arr[k++] = s_flow[clamp(ly + dy, 0, 15)][clamp(lx + dx, 0, 15)].xy;
-    vec2 v_med = median3x3_vec2(med_arr);
+    int xm = max(lx - 1, 0), xp = min(lx + 1, 15);
+    int ym = max(ly - 1, 0), yp = min(ly + 1, 15);
 
-    vec2 v_bilat = vec2(0.0);
-    float w_sum = 0.0;
-    for (int dy = -1; dy <= 1; ++dy) {
-        for (int dx = -1; dx <= 1; ++dx) {
-            int nx = clamp(lx + dx, 0, 15);
-            int ny = clamp(ly + dy, 0, 15);
-            vec4 nb = s_flow[ny][nx];
-            float dL = L_curr - nb.z;
-            float w_col = exp(-dL * dL * 85.0);
-            float w_hud = clamp(1.0 - abs(hud_conf - nb.w) * 1.5, 0.0, 1.0);
-            float w_rel = s_conf[ny][nx];
-            float w = w_col * w_hud * w_rel * ((dx == 0 && dy == 0) ? 1.5 : 1.0);
-            v_bilat += ((dx == 0 && dy == 0) ? v_med : nb.xy) * w;
-            w_sum += w;
+    vec4 n0 = s_flow[ym][xm], n1 = s_flow[ym][lx], n2 = s_flow[ym][xp];
+    vec4 n3 = s_flow[ly][xm], n4 = s_flow[ly][lx], n5 = s_flow[ly][xp];
+    vec4 n6 = s_flow[yp][xm], n7 = s_flow[yp][lx], n8 = s_flow[yp][xp];
+
+    if (diff_L0 < 0.010 && hud_conf < hud_thresh) {
+        float nb_h = 0.0;
+        if (abs(L_curr - n1.z) < 0.015) nb_h = max(nb_h, n1.w);
+        if (abs(L_curr - n3.z) < 0.015) nb_h = max(nb_h, n3.w);
+        if (abs(L_curr - n5.z) < 0.015) nb_h = max(nb_h, n5.w);
+        if (abs(L_curr - n7.z) < 0.015) nb_h = max(nb_h, n7.w);
+        if (nb_h >= hud_thresh && dot(v_bwd, v_bwd) <= 1.0) {
+            hud_conf = max(hud_conf, min(1.0, nb_h));
         }
     }
+
+    vec2 v_med = median3x3_vec2(n0.xy, n1.xy, n2.xy, n3.xy, n4.xy, n5.xy, n6.xy, n7.xy, n8.xy);
+
+    vec3 dc0 = lab_c - s_lab_curr[ym + 1][xm + 1];
+    vec3 dc1 = lab_c - s_lab_curr[ym + 1][lx + 1];
+    vec3 dc2 = lab_c - s_lab_curr[ym + 1][xp + 1];
+    vec3 dc3 = lab_c - s_lab_curr[ly + 1][xm + 1];
+    vec3 dc5 = lab_c - s_lab_curr[ly + 1][xp + 1];
+    vec3 dc6 = lab_c - s_lab_curr[yp + 1][xm + 1];
+    vec3 dc7 = lab_c - s_lab_curr[yp + 1][lx + 1];
+    vec3 dc8 = lab_c - s_lab_curr[yp + 1][xp + 1];
+
+    float w0 = exp2(-dot(dc0, dc0) * 120.0 - length(n0.xy - v_med) * 0.45) * clamp(1.0 - abs(hud_conf - n0.w) * 1.5, 0.0, 1.0) * s_conf[ym][xm];
+    float w1 = exp2(-dot(dc1, dc1) * 120.0 - length(n1.xy - v_med) * 0.45) * clamp(1.0 - abs(hud_conf - n1.w) * 1.5, 0.0, 1.0) * s_conf[ym][lx];
+    float w2 = exp2(-dot(dc2, dc2) * 120.0 - length(n2.xy - v_med) * 0.45) * clamp(1.0 - abs(hud_conf - n2.w) * 1.5, 0.0, 1.0) * s_conf[ym][xp];
+    float w3 = exp2(-dot(dc3, dc3) * 120.0 - length(n3.xy - v_med) * 0.45) * clamp(1.0 - abs(hud_conf - n3.w) * 1.5, 0.0, 1.0) * s_conf[ly][xm];
+    float w4 = 1.6 * grad_rel;
+    float w5 = exp2(-dot(dc5, dc5) * 120.0 - length(n5.xy - v_med) * 0.45) * clamp(1.0 - abs(hud_conf - n5.w) * 1.5, 0.0, 1.0) * s_conf[ly][xp];
+    float w6 = exp2(-dot(dc6, dc6) * 120.0 - length(n6.xy - v_med) * 0.45) * clamp(1.0 - abs(hud_conf - n6.w) * 1.5, 0.0, 1.0) * s_conf[yp][xm];
+    float w7 = exp2(-dot(dc7, dc7) * 120.0 - length(n7.xy - v_med) * 0.45) * clamp(1.0 - abs(hud_conf - n7.w) * 1.5, 0.0, 1.0) * s_conf[yp][lx];
+    float w8 = exp2(-dot(dc8, dc8) * 120.0 - length(n8.xy - v_med) * 0.45) * clamp(1.0 - abs(hud_conf - n8.w) * 1.5, 0.0, 1.0) * s_conf[yp][xp];
+
+    vec2 v_bilat = n0.xy * w0 + n1.xy * w1 + n2.xy * w2 + n3.xy * w3 + v_med * w4
+                 + n5.xy * w5 + n6.xy * w6 + n7.xy * w7 + n8.xy * w8;
+    float w_sum = w0 + w1 + w2 + w3 + w4 + w5 + w6 + w7 + w8;
     vec2 v_pass1 = (hud_conf >= hud_thresh) ? vec2(0.0) : (v_bilat / max(w_sum, 1e-4));
     barrier();
 
-    // Pass B: 第 2 趟輕量片上十字同色擴散 (0 VRAM 讀寫，將正確邊界速度更完整帶入純色區)
-    s_flow[ly][lx].xy = v_pass1;
+    s_flow[ly][lx] = vec4(v_pass1, L_curr, hud_conf);
     barrier();
 
-    vec2 v_acc2 = v_pass1 * 1.5;
-    float w_acc2 = 1.5;
-    const ivec2 cross4[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
-    for (int i = 0; i < 4; ++i) {
-        int nx = clamp(lx + cross4[i].x, 0, 15);
-        int ny = clamp(ly + cross4[i].y, 0, 15);
-        vec4 nb = s_flow[ny][nx];
-        float dL = L_curr - nb.z;
-        float w = exp(-dL * dL * 90.0) * clamp(1.0 - abs(hud_conf - nb.w) * 1.5, 0.0, 1.0);
-        v_acc2 += nb.xy * w;
-        w_acc2 += w;
-    }
-    vec2 v_final = (hud_conf >= hud_thresh) ? vec2(0.0) : (v_acc2 / max(w_acc2, 1e-4));
+    vec4 cL = s_flow[ly][xm], cR = s_flow[ly][xp], cU = s_flow[ym][lx], cD = s_flow[yp][lx];
+    float wcL = exp2(-dot(dc3, dc3) * 125.0) * clamp(1.0 - abs(hud_conf - cL.w) * 1.5, 0.0, 1.0);
+    float wcR = exp2(-dot(dc5, dc5) * 125.0) * clamp(1.0 - abs(hud_conf - cR.w) * 1.5, 0.0, 1.0);
+    float wcU = exp2(-dot(dc1, dc1) * 125.0) * clamp(1.0 - abs(hud_conf - cU.w) * 1.5, 0.0, 1.0);
+    float wcD = exp2(-dot(dc7, dc7) * 125.0) * clamp(1.0 - abs(hud_conf - cD.w) * 1.5, 0.0, 1.0);
 
-    vec2 vx_p = s_flow[ly][min(lx + 1, 15)].xy;
-    vec2 vx_m = s_flow[ly][max(lx - 1, 0)].xy;
-    vec2 vy_p = s_flow[min(ly + 1, 15)][lx].xy;
-    vec2 vy_m = s_flow[max(ly - 1, 0)][lx].xy;
-    float divergence = abs((vx_p.x - vx_m.x) * 0.5 + (vy_p.y - vy_m.y) * 0.5);
+    vec2 v_final = (hud_conf >= hud_thresh)
+                 ? vec2(0.0)
+                 : ((v_pass1 * 1.6 + cL.xy * wcL + cR.xy * wcR + cU.xy * wcU + cD.xy * wcD)
+                    / max(1.6 + wcL + wcR + wcU + wcD, 1e-4));
+
+    float divergence = abs((cR.x - cL.x) * 0.5 + (cD.y - cU.y) * 0.5);
 
     if (in_bounds) {
         imageStore(u_RefinedFlowOut, gid, vec4(v_final, combined_conf, divergence));
