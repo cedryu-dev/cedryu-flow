@@ -14,16 +14,15 @@ vec3 pq_to_linear_nits_norm(vec3 pq) {
     return pow(num / den, vec3(1.0 / m1)) * 125.0;
 }
 
-vec3 srgb_to_linear(vec3 c) {
-    vec3 low = c / 12.92;
-    vec3 high = pow(max((c + 0.055) / 1.055, 0.0), vec3(2.4));
-    return mix(low, high, greaterThan(c, vec3(0.04045)));
+vec3 srgb_to_linear_fast(vec3 c) {
+    vec3 x = clamp(c, 0.0, 1.0);
+    return x * (x * (x * 0.305306011 + 0.682171111) + 0.012522878);
 }
 
 vec3 rgb_to_oklab_safe(vec3 raw_rgb, uint color_profile, float s_white) {
     vec3 lin = raw_rgb;
     if (color_profile == 0u) {
-        lin = srgb_to_linear(clamp(raw_rgb, 0.0, 1.0));
+        lin = srgb_to_linear_fast(raw_rgb);
     } else if (color_profile == 1u) {
         lin = pq_to_linear_nits_norm(raw_rgb);
     }
@@ -32,17 +31,16 @@ vec3 rgb_to_oklab_safe(vec3 raw_rgb, uint color_profile, float s_white) {
     float m = max(c_safe.r, max(c_safe.g, c_safe.b));
     vec3 c_unit = (color_profile == 0u) ? c_safe : (c_safe / (m + max(s_white, 1.0)));
 
-    float l  = 0.4122214708 * c_unit.r + 0.5363325363 * c_unit.g + 0.0514459929 * c_unit.b;
-    float mm = 0.2119034982 * c_unit.r + 0.6806995451 * c_unit.g + 0.1073969566 * c_unit.b;
-    float s  = 0.0883024619 * c_unit.r + 0.2817188376 * c_unit.g + 0.6299787005 * c_unit.b;
+    vec3 lms = vec3(
+        0.4122214708 * c_unit.r + 0.5363325363 * c_unit.g + 0.0514459929 * c_unit.b,
+        0.2119034982 * c_unit.r + 0.6806995451 * c_unit.g + 0.1073969566 * c_unit.b,
+        0.0883024619 * c_unit.r + 0.2817188376 * c_unit.g + 0.6299787005 * c_unit.b
+    );
+    vec3 lms_ = exp2(log2(max(lms, vec3(1e-6))) * 0.33333334);
 
-    float l_ = pow(max(l, 0.0), 1.0 / 3.0);
-    float m_ = pow(max(mm, 0.0), 1.0 / 3.0);
-    float s_ = pow(max(s, 0.0), 1.0 / 3.0);
-
-    float L = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_;
-    float a = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_;
-    float b = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_;
+    float L = 0.2104542553 * lms_.x + 0.7936177850 * lms_.y - 0.0040720468 * lms_.z;
+    float a = 1.9779984951 * lms_.x - 2.4285922050 * lms_.y + 0.4505937099 * lms_.z;
+    float b = 0.0259040371 * lms_.x + 0.7827717662 * lms_.y - 0.8086757660 * lms_.z;
 
     L = (color_profile == 0u) ? sqrt(clamp(L, 0.0, 1.0)) : clamp(L, 0.0, 1.0);
     return vec3(L, a, b);
@@ -55,22 +53,13 @@ uvec4 pack_oklab_census(vec3 lab, uint census8) {
     return uvec4(r, g, b, census8 & 0xFFu);
 }
 
-vec3 unpack_oklab(uvec4 p) {
-    return vec3(
-        float(p.r) * (1.0 / 255.0),
-        (float(p.g) * (1.0 / 255.0) - 0.5) * 0.8,
-        (float(p.b) * (1.0 / 255.0) - 0.5) * 0.8
-    );
-}
-
 float feat_match_cost(uvec4 a, uvec4 b) {
-    vec3 d = unpack_oklab(a) - unpack_oklab(b);
-    float color_dist = sqrt(d.x * d.x + 0.5 * (d.y * d.y + d.z * d.z) + 1e-6);
+    vec3 d = abs(vec3(a.rgb) - vec3(b.rgb));
+    float color_dist = (d.x + 0.65 * (d.y + d.z)) * (1.0 / 255.0);
     float hamming = float(bitCount((a.w ^ b.w) & 0xFFu));
-    return color_dist + 0.035 * hamming;
+    return color_dist + 0.012 * hamming;
 }
 
-// 5-Tap 硬體雙線性加速 Bicubic Catmull-Rom 升頻 (取代 12-Tap EASU，省下 58% 紋理頻寬並附防振鈴鉗位)
 vec3 sample_catmull_rom_5tap(sampler2D tex, vec2 uv, vec2 src_size, vec2 inv_src_size) {
     vec2 pos = uv * src_size;
     vec2 tc = floor(pos - 0.5) + 0.5;

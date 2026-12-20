@@ -89,7 +89,7 @@ pub fn select_backend(
     let history_format = probe_history_format(instance, pdev);
 
     // 若呼叫端傳入 0.0 則依顯存自動分級：<= 4.5GB 採 0.35 (極速省顯存)，> 4.5GB 採 0.50
-    let auto_scale = if vram_mb > 0 && vram_mb <= 4608 { 0.35 } else { 0.50 };
+    let auto_scale = if vram_mb > 0 && vram_mb <= 4608 { 0.40 } else { 0.50 };
     let flow_scale = if requested_flow_scale.is_finite()
         && requested_flow_scale >= 0.25
         && requested_flow_scale <= 1.0
@@ -101,10 +101,8 @@ pub fn select_backend(
 
     // 9GB 以上高階卡啟用全時 5-Tap 升頻，其餘啟用智慧雙階升頻 (大幅省頻寬)
     let upscale_mode = if vram_mb >= 9216 { 2 } else { 1 };
-    let quality_tier = match (profile, props.device_type) {
-        (ActiveProfile::Universal, vk::PhysicalDeviceType::INTEGRATED_GPU) => 0,
-        _ => 1,
-    };
+    // 單輪 LK (QUALITY_TIER=0) 於雙卡 720p/1080p 實測皆更快且 PSNR 更高
+    let quality_tier = 0;
 
     BackendCaps {
         profile,
@@ -145,7 +143,7 @@ pub struct ShaderBinaries {
     pub stage3: &'static [u8],
 }
 
-pub fn load_embedded_spirv(profile: ActiveProfile) -> ShaderBinaries {
+pub fn load_embedded_spirv(profile: ActiveProfile, subgroup_arith: bool) -> ShaderBinaries {
     match profile {
         ActiveProfile::Amd => ShaderBinaries {
             stage1: include_bytes!(concat!(env!("OUT_DIR"), "/stage1_spd_pyramid_amd.spv")),
@@ -157,10 +155,20 @@ pub fn load_embedded_spirv(profile: ActiveProfile) -> ShaderBinaries {
             stage2: include_bytes!(concat!(env!("OUT_DIR"), "/stage2_flow_refine_nvidia.spv")),
             stage3: include_bytes!(concat!(env!("OUT_DIR"), "/stage3_synth_easu_osd_nvidia.spv")),
         },
-        ActiveProfile::Universal => ShaderBinaries {
-            stage1: include_bytes!(concat!(env!("OUT_DIR"), "/stage1_spd_pyramid_universal.spv")),
-            stage2: include_bytes!(concat!(env!("OUT_DIR"), "/stage2_flow_refine_universal.spv")),
-            stage3: include_bytes!(concat!(env!("OUT_DIR"), "/stage3_synth_easu_osd_universal.spv")),
-        },
+        ActiveProfile::Universal => {
+            if subgroup_arith {
+                ShaderBinaries {
+                    stage1: include_bytes!(concat!(env!("OUT_DIR"), "/stage1_spd_pyramid_universal_sg.spv")),
+                    stage2: include_bytes!(concat!(env!("OUT_DIR"), "/stage2_flow_refine_universal_sg.spv")),
+                    stage3: include_bytes!(concat!(env!("OUT_DIR"), "/stage3_synth_easu_osd_universal_sg.spv")),
+                }
+            } else {
+                ShaderBinaries {
+                    stage1: include_bytes!(concat!(env!("OUT_DIR"), "/stage1_spd_pyramid_universal.spv")),
+                    stage2: include_bytes!(concat!(env!("OUT_DIR"), "/stage2_flow_refine_universal.spv")),
+                    stage3: include_bytes!(concat!(env!("OUT_DIR"), "/stage3_synth_easu_osd_universal.spv")),
+                }
+            }
+        }
     }
 }

@@ -17,10 +17,10 @@ layout(set = 0, binding = 4, rgba8ui) writeonly uniform uimage2D u_CurrFeatL1;
 layout(set = 0, binding = 5, rgba8ui) writeonly uniform uimage2D u_CurrFeatL2;
 layout(set = 0, binding = 7) uniform usampler2D u_PrevFeatTex;
 
-shared float s_L[18][18];
-shared vec2  s_ab[16][16];
-shared vec3  s_l1[8][8];
-shared vec3  s_l2[4][4];
+shared float s_L[18][19];
+shared vec2  s_ab[16][17];
+shared vec3  s_l1[8][9];
+shared vec3  s_l2[4][5];
 #if defined(USE_SUBGROUP)
 shared uint  s_sg_diff[32];
 shared uint  s_sg_valid[32];
@@ -30,32 +30,46 @@ shared uint  s_valid[256];
 #endif
 
 uint compute_census_3x3(float c, float n0, float n1, float n2, float n3, float n4, float n5, float n6, float n7) {
-    const float eps = 0.008;
+    float thr = c + 0.005;
     uint bits = 0u;
-    bits |= (n0 > c + eps) ? (1u << 0u) : 0u;
-    bits |= (n1 > c + eps) ? (1u << 1u) : 0u;
-    bits |= (n2 > c + eps) ? (1u << 2u) : 0u;
-    bits |= (n3 > c + eps) ? (1u << 3u) : 0u;
-    bits |= (n4 > c + eps) ? (1u << 4u) : 0u;
-    bits |= (n5 > c + eps) ? (1u << 5u) : 0u;
-    bits |= (n6 > c + eps) ? (1u << 6u) : 0u;
-    bits |= (n7 > c + eps) ? (1u << 7u) : 0u;
+    bits |= (n0 > thr) ? (1u << 0u) : 0u;
+    bits |= (n1 > thr) ? (1u << 1u) : 0u;
+    bits |= (n2 > thr) ? (1u << 2u) : 0u;
+    bits |= (n3 > thr) ? (1u << 3u) : 0u;
+    bits |= (n4 > thr) ? (1u << 4u) : 0u;
+    bits |= (n5 > thr) ? (1u << 5u) : 0u;
+    bits |= (n6 > thr) ? (1u << 6u) : 0u;
+    bits |= (n7 > thr) ? (1u << 7u) : 0u;
     return bits;
 }
 
 void main() {
+    ivec2 src_size  = unpack_u16x2(pc.src_size_packed);
     ivec2 flow_size = unpack_u16x2(pc.flow_size_packed);
     vec2 inv_flow = 1.0 / vec2(max(flow_size, ivec2(1)));
     uint color_prof = pc_color_profile();
     ivec2 wg_origin = ivec2(gl_WorkGroupID.xy) * 16;
     uint tid = gl_LocalInvocationIndex;
+    bool use_prefilter = (flow_size.x < src_size.x);
 
     for (uint i = tid; i < 324u; i += 256u) {
         int hy = int(i / 18u);
         int hx = int(i % 18u);
         ivec2 p = clamp(wg_origin + ivec2(hx - 1, hy - 1), ivec2(0), flow_size - 1);
         vec2 uv = (vec2(p) + 0.5) * inv_flow;
-        vec3 lab = rgb_to_oklab_safe(texture(u_CurrSrc, uv).rgb, color_prof, pc.hdr_soft_knee_white);
+        vec3 raw_rgb;
+        if (use_prefilter) {
+            vec2 d = 0.25 * inv_flow;
+            raw_rgb = 0.25 * (
+                texture(u_CurrSrc, clamp(uv + vec2(-d.x, -d.y), 0.0, 1.0)).rgb +
+                texture(u_CurrSrc, clamp(uv + vec2( d.x, -d.y), 0.0, 1.0)).rgb +
+                texture(u_CurrSrc, clamp(uv + vec2(-d.x,  d.y), 0.0, 1.0)).rgb +
+                texture(u_CurrSrc, clamp(uv + vec2( d.x,  d.y), 0.0, 1.0)).rgb
+            );
+        } else {
+            raw_rgb = texture(u_CurrSrc, clamp(uv, 0.0, 1.0)).rgb;
+        }
+        vec3 lab = rgb_to_oklab_safe(raw_rgb, color_prof, pc.hdr_soft_knee_white);
         s_L[hy][hx] = lab.x;
         if (hx >= 1 && hx <= 16 && hy >= 1 && hy <= 16) {
             s_ab[hy - 1][hx - 1] = lab.yz;
@@ -87,40 +101,48 @@ void main() {
         diff_u8 = uint(min(255, dL + ((da + db) >> 1)));
     }
 
-    if (lx < 8 && ly < 8) {
-        int x0 = lx * 2, y0 = ly * 2;
-        float L_avg = 0.25 * (
-            s_L[y0 + 1][x0 + 1] + s_L[y0 + 1][x0 + 2] +
-            s_L[y0 + 2][x0 + 1] + s_L[y0 + 2][x0 + 2]
-        );
+    // 4x4 Tent (1-3-3-1) 反走樣降採樣至 L1
+    if (tid < 64u) {
+        int lx1 = int(tid & 7u);
+        int ly1 = int(tid >> 3u);
+        int x0 = lx1 * 2, y0 = ly1 * 2;
+        float r0 = s_L[y0 + 0][x0] + 3.0 * (s_L[y0 + 0][x0 + 1] + s_L[y0 + 0][x0 + 2]) + s_L[y0 + 0][x0 + 3];
+        float r1 = s_L[y0 + 1][x0] + 3.0 * (s_L[y0 + 1][x0 + 1] + s_L[y0 + 1][x0 + 2]) + s_L[y0 + 1][x0 + 3];
+        float r2 = s_L[y0 + 2][x0] + 3.0 * (s_L[y0 + 2][x0 + 1] + s_L[y0 + 2][x0 + 2]) + s_L[y0 + 2][x0 + 3];
+        float r3 = s_L[y0 + 3][x0] + 3.0 * (s_L[y0 + 3][x0 + 1] + s_L[y0 + 3][x0 + 2]) + s_L[y0 + 3][x0 + 3];
+        float L_avg = (r0 + 3.0 * (r1 + r2) + r3) * (1.0 / 64.0);
         vec2 ab_avg = 0.25 * (
             s_ab[y0][x0] + s_ab[y0][x0 + 1] +
             s_ab[y0 + 1][x0] + s_ab[y0 + 1][x0 + 1]
         );
-        s_l1[ly][lx] = vec3(L_avg, ab_avg);
+        s_l1[ly1][lx1] = vec3(L_avg, ab_avg);
     }
     barrier();
 
     ivec2 l1_size = max(flow_size >> 1, ivec2(1));
-    if (lx < 8 && ly < 8) {
-        ivec2 gid1 = ivec2(gl_WorkGroupID.xy) * 8 + ivec2(lx, ly);
+    if (tid < 64u) {
+        int lx1 = int(tid & 7u);
+        int ly1 = int(tid >> 3u);
+        ivec2 gid1 = ivec2(gl_WorkGroupID.xy) * 8 + ivec2(lx1, ly1);
         if (gid1.x < l1_size.x && gid1.y < l1_size.y) {
-            int xm = max(lx - 1, 0), xp = min(lx + 1, 7);
-            int ym = max(ly - 1, 0), yp = min(ly + 1, 7);
-            float c = s_l1[ly][lx].x;
+            int xm = max(lx1 - 1, 0), xp = min(lx1 + 1, 7);
+            int ym = max(ly1 - 1, 0), yp = min(ly1 + 1, 7);
+            float c = s_l1[ly1][lx1].x;
             uint cen1 = compute_census_3x3(
                 c,
-                s_l1[ym][xm].x, s_l1[ym][lx].x, s_l1[ym][xp].x,
-                s_l1[ly][xm].x,                 s_l1[ly][xp].x,
-                s_l1[yp][xm].x, s_l1[yp][lx].x, s_l1[yp][xp].x
+                s_l1[ym][xm].x, s_l1[ym][lx1].x, s_l1[ym][xp].x,
+                s_l1[ly1][xm].x,                 s_l1[ly1][xp].x,
+                s_l1[yp][xm].x, s_l1[yp][lx1].x, s_l1[yp][xp].x
             );
-            imageStore(u_CurrFeatL1, gid1, pack_oklab_census(s_l1[ly][lx], cen1));
+            imageStore(u_CurrFeatL1, gid1, pack_oklab_census(s_l1[ly1][lx1], cen1));
         }
     }
 
-    if (lx < 4 && ly < 4) {
-        int x0 = lx * 2, y0 = ly * 2;
-        s_l2[ly][lx] = 0.25 * (
+    if (tid < 16u) {
+        int lx2 = int(tid & 3u);
+        int ly2 = int(tid >> 2u);
+        int x0 = lx2 * 2, y0 = ly2 * 2;
+        s_l2[ly2][lx2] = 0.25 * (
             s_l1[y0][x0] + s_l1[y0][x0 + 1] +
             s_l1[y0 + 1][x0] + s_l1[y0 + 1][x0 + 1]
         );
@@ -128,23 +150,24 @@ void main() {
     barrier();
 
     ivec2 l2_size = max(flow_size >> 2, ivec2(1));
-    if (lx < 4 && ly < 4) {
-        ivec2 gid2 = ivec2(gl_WorkGroupID.xy) * 4 + ivec2(lx, ly);
+    if (tid < 16u) {
+        int lx2 = int(tid & 3u);
+        int ly2 = int(tid >> 2u);
+        ivec2 gid2 = ivec2(gl_WorkGroupID.xy) * 4 + ivec2(lx2, ly2);
         if (gid2.x < l2_size.x && gid2.y < l2_size.y) {
-            int xm = max(lx - 1, 0), xp = min(lx + 1, 3);
-            int ym = max(ly - 1, 0), yp = min(ly + 1, 3);
-            float c = s_l2[ly][lx].x;
+            int xm = max(lx2 - 1, 0), xp = min(lx2 + 1, 3);
+            int ym = max(ly2 - 1, 0), yp = min(ly2 + 1, 3);
+            float c = s_l2[ly2][lx2].x;
             uint cen2 = compute_census_3x3(
                 c,
-                s_l2[ym][xm].x, s_l2[ym][lx].x, s_l2[ym][xp].x,
-                s_l2[ly][xm].x,                 s_l2[ly][xp].x,
-                s_l2[yp][xm].x, s_l2[yp][lx].x, s_l2[yp][xp].x
+                s_l2[ym][xm].x, s_l2[ym][lx2].x, s_l2[ym][xp].x,
+                s_l2[ly2][xm].x,                 s_l2[ly2][xp].x,
+                s_l2[yp][xm].x, s_l2[yp][lx2].x, s_l2[yp][xp].x
             );
-            imageStore(u_CurrFeatL2, gid2, pack_oklab_census(s_l2[ly][lx], cen2));
+            imageStore(u_CurrFeatL2, gid2, pack_oklab_census(s_l2[ly2][lx2], cen2));
         }
     }
 
-    // 8K 零溢位精確均值歸約 (Subgroup 硬體路徑僅需 1 次 barrier)
 #if defined(USE_SUBGROUP)
     uint sg_d = subgroupAdd(diff_u8);
     uint sg_v = subgroupAdd(in_bounds ? 1u : 0u);

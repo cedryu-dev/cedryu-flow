@@ -6,7 +6,7 @@ use cedryuflow::{
 };
 use std::env;
 use std::ffi::CStr;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::Write;
 use std::time::Instant;
 
@@ -18,9 +18,14 @@ struct BenchConfig {
     dst_h: u32,
     frames: u32,
     mode: u32,
-    flow_scale: f32, // 0.0 = 自動依顯存分級
+    flow_scale: f32,
+    alpha: f32,
+    sharpness: f32,
     osd: bool,
     dump_ppm: bool,
+    debug_flags: u32,
+    out_ppm: String,
+    input_files: Vec<String>,
 }
 
 fn parse_args() -> BenchConfig {
@@ -33,9 +38,17 @@ fn parse_args() -> BenchConfig {
         frames: 60,
         mode: 0,
         flow_scale: 0.0,
+        alpha: 0.5,
+        sharpness: 0.30,
         osd: true,
         dump_ppm: false,
+        debug_flags: 0,
+        out_ppm: "cedryu_interp_05.ppm".to_string(),
+        input_files: Vec::new(),
     };
+
+    let mut in_f0: Option<String> = None;
+    let mut in_f1: Option<String> = None;
 
     let args: Vec<String> = env::args().collect();
     let mut i = 1;
@@ -56,19 +69,86 @@ fn parse_args() -> BenchConfig {
             "--dst-height" if i + 1 < args.len() => { i += 1; cfg.dst_h = args[i].parse().unwrap_or(0); }
             "--frames" if i + 1 < args.len() => { i += 1; cfg.frames = args[i].parse().unwrap_or(60); }
             "--flow-scale" if i + 1 < args.len() => { i += 1; cfg.flow_scale = args[i].parse().unwrap_or(0.0); }
+            "--alpha" if i + 1 < args.len() => { i += 1; cfg.alpha = args[i].parse().unwrap_or(0.5); }
+            "--sharpness" if i + 1 < args.len() => { i += 1; cfg.sharpness = args[i].parse().unwrap_or(0.30); }
+            "--out-ppm" if i + 1 < args.len() => { i += 1; cfg.out_ppm = args[i].clone(); }
+            "--input-f0" if i + 1 < args.len() => { i += 1; in_f0 = Some(args[i].clone()); }
+            "--input-f1" if i + 1 < args.len() => { i += 1; in_f1 = Some(args[i].clone()); }
+            "--input-seq" if i + 1 < args.len() => {
+                i += 1;
+                for p in args[i].split(',').filter(|s| !s.is_empty()) {
+                    cfg.input_files.push(p.to_string());
+                }
+            }
             "--mode" if i + 1 < args.len() => {
                 i += 1;
                 cfg.mode = if args[i] == "extrap" { 1 } else { 0 };
             }
             "--no-osd" => cfg.osd = false,
             "--dump-ppm" => cfg.dump_ppm = true,
+            "--debug-flow" => cfg.debug_flags |= 2,
+            "--debug-hud" => cfg.debug_flags |= 4,
             _ => {}
         }
         i += 1;
     }
-    if cfg.dst_w == 0 { cfg.dst_w = cfg.src_w; }
-    if cfg.dst_h == 0 { cfg.dst_h = cfg.src_h; }
+
+    if cfg.input_files.is_empty() {
+        if let (Some(f0), Some(f1)) = (in_f0, in_f1) {
+            cfg.input_files.push(f0);
+            cfg.input_files.push(f1);
+        }
+    }
     cfg
+}
+
+fn read_ppm_rgba(path: &str) -> (u32, u32, Vec<u8>) {
+    let data = fs::read(path).unwrap_or_else(|e| panic!("Failed to read PPM {path}: {e}"));
+    let mut pos = 0usize;
+    let mut tokens: Vec<String> = Vec::with_capacity(4);
+    while tokens.len() < 4 {
+        while pos < data.len() {
+            if data[pos] == b'#' {
+                while pos < data.len() && data[pos] != b'\n' {
+                    pos += 1;
+                }
+            } else if data[pos].is_ascii_whitespace() {
+                pos += 1;
+            } else {
+                break;
+            }
+        }
+        let start = pos;
+        while pos < data.len() && !data[pos].is_ascii_whitespace() && data[pos] != b'#' {
+            pos += 1;
+        }
+        assert!(pos > start, "Invalid PPM header in {path}");
+        tokens.push(String::from_utf8_lossy(&data[start..pos]).into_owned());
+    }
+    assert_eq!(tokens[0], "P6", "Only binary P6 PPM is supported: {path}");
+    let w: u32 = tokens[1].parse().expect("Invalid PPM width");
+    let h: u32 = tokens[2].parse().expect("Invalid PPM height");
+    let maxv: u32 = tokens[3].parse().expect("Invalid PPM maxval");
+    assert_eq!(maxv, 255, "Only 8-bit PPM (maxval=255) is supported: {path}");
+    if pos < data.len() && data[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    let expected_rgb = (w as usize) * (h as usize) * 3;
+    let rgb = &data[pos..];
+    assert!(
+        rgb.len() >= expected_rgb,
+        "Truncated PPM data in {path}: got {}, expected {}",
+        rgb.len(),
+        expected_rgb
+    );
+    let mut rgba = Vec::with_capacity((w as usize) * (h as usize) * 4);
+    for px in rgb[..expected_rgb].chunks_exact(3) {
+        rgba.push(px[0]);
+        rgba.push(px[1]);
+        rgba.push(px[2]);
+        rgba.push(255);
+    }
+    (w, h, rgba)
 }
 
 fn generate_test_frame(w: u32, h: u32, shift_x: i32) -> Vec<u8> {
@@ -182,8 +262,35 @@ fn write_ppm(path: &str, w: u32, h: u32, rgba: &[u8]) {
 }
 
 fn main() {
-    let cfg = parse_args();
-    println!("=== Cedryu Flow v0.1.0-Mater Optimized Benchmark ===");
+    let mut cfg = parse_args();
+    let external_mode = !cfg.input_files.is_empty();
+    let frame_buffers: Vec<Vec<u8>> = if external_mode {
+        assert!(cfg.input_files.len() >= 2, "Need at least 2 input PPM frames");
+        let mut loaded = Vec::with_capacity(cfg.input_files.len());
+        for (idx, path) in cfg.input_files.iter().enumerate() {
+            let (w, h, rgba) = read_ppm_rgba(path);
+            if idx == 0 {
+                cfg.src_w = w;
+                cfg.src_h = h;
+            } else {
+                assert_eq!((w, h), (cfg.src_w, cfg.src_h), "PPM resolution mismatch in {path}");
+            }
+            loaded.push(rgba);
+        }
+        loaded
+    } else {
+        vec![
+            generate_test_frame(cfg.src_w, cfg.src_h, -24),
+            generate_test_frame(cfg.src_w, cfg.src_h, 0),
+            generate_test_frame(cfg.src_w, cfg.src_h, 24),
+        ]
+    };
+    if cfg.dst_w == 0 { cfg.dst_w = cfg.src_w; }
+    if cfg.dst_h == 0 { cfg.dst_h = cfg.src_h; }
+
+    println!("=== Cedryu Flow v0.1.0 Benchmark ({}) ===",
+        if external_mode { format!("External {} frames", frame_buffers.len()) } else { "Built-in Smoke".to_string() }
+    );
 
     unsafe {
         let entry = ash::Entry::load().expect("Failed to load Vulkan loader");
@@ -266,9 +373,11 @@ fn main() {
 
         let src_usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::TRANSFER_SRC;
         let dst_usage = vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_SRC;
-        let (f0_img, f0_mem, f0_view) = create_test_image(&instance, pdev, &device, cfg.src_w, cfg.src_h, src_usage);
-        let (f1_img, f1_mem, f1_view) = create_test_image(&instance, pdev, &device, cfg.src_w, cfg.src_h, src_usage);
-        let (f2_img, f2_mem, f2_view) = create_test_image(&instance, pdev, &device, cfg.src_w, cfg.src_h, src_usage);
+
+        let mut src_imgs = Vec::with_capacity(frame_buffers.len());
+        for _ in 0..frame_buffers.len() {
+            src_imgs.push(create_test_image(&instance, pdev, &device, cfg.src_w, cfg.src_h, src_usage));
+        }
         let (dst_img, dst_mem, dst_view) = create_test_image(&instance, pdev, &device, cfg.dst_w, cfg.dst_h, dst_usage);
 
         let max_bytes = ((cfg.src_w * cfg.src_h).max(cfg.dst_w * cfg.dst_h) * 4) as vk::DeviceSize;
@@ -294,11 +403,6 @@ fn main() {
             .unwrap();
         device.bind_buffer_memory(stg_buf, stg_mem, 0).unwrap();
         let stg_ptr = device.map_memory(stg_mem, 0, max_bytes, vk::MemoryMapFlags::empty()).unwrap() as *mut u8;
-
-        // 3 幀連續正向位移 (-24 -> 0 -> +24)，真實模擬遊戲運鏡並讓時間先驗正確收斂
-        let f0_data = generate_test_frame(cfg.src_w, cfg.src_h, -24);
-        let f1_data = generate_test_frame(cfg.src_w, cfg.src_h, 0);
-        let f2_data = generate_test_frame(cfg.src_w, cfg.src_h, 24);
 
         let upload = |img: vk::Image, data: &[u8]| {
             std::ptr::copy_nonoverlapping(data.as_ptr(), stg_ptr, data.len());
@@ -332,9 +436,9 @@ fn main() {
             device.reset_fences(&[fence]).unwrap();
         };
 
-        upload(f0_img, &f0_data);
-        upload(f1_img, &f1_data);
-        upload(f2_img, &f2_data);
+        for ((img, _, _), data) in src_imgs.iter().zip(frame_buffers.iter()) {
+            upload(*img, data);
+        }
 
         device.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).unwrap();
         let b_out = [vk::ImageMemoryBarrier2::default()
@@ -368,7 +472,7 @@ fn main() {
         let ctx = cedryu_create(&host);
         assert!(!ctx.is_null(), "cedryu_create returned null");
 
-        let flags = if cfg.osd { 1u32 } else { 0u32 };
+        let flags = (if cfg.osd { 1u32 } else { 0u32 }) | cfg.debug_flags;
         let run_step = |src_img, src_view, alpha: f32, is_new: u32| -> f64 {
             let t0 = Instant::now();
             device.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).unwrap();
@@ -391,7 +495,7 @@ fn main() {
                 mode: cfg.mode,
                 color_profile: 0,
                 paper_white_nits: 240.0,
-                sharpness: 0.30,
+                sharpness: cfg.sharpness,
                 flags,
             };
             let res = cedryu_dispatch(ctx, &d);
@@ -415,42 +519,7 @@ fn main() {
             }
         };
 
-        let seq = [(f0_img, f0_view), (f1_img, f1_view), (f2_img, f2_view)];
-        for &(si, sv) in &seq {
-            run_step(si, sv, 1.0, 1);
-        }
-
-        let mut sum_new_ms = 0.0;
-        let mut sum_interp_ms = 0.0;
-        for i in 0..cfg.frames {
-            let (si, sv) = seq[(i as usize) % 3];
-            sum_new_ms += run_step(si, sv, 1.0, 1);
-            sum_interp_ms += run_step(si, sv, 0.5, 0);
-        }
-
-        let avg_new = sum_new_ms / cfg.frames as f64;
-        let avg_interp = sum_interp_ms / cfg.frames as f64;
-        let avg_pair_per_out = (avg_new + avg_interp) * 0.5;
-        let pass12_est = (avg_new - avg_interp).max(0.0);
-
-        println!(
-            "Resolution : {}x{} -> {}x{} (Upscale: {})",
-            cfg.src_w, cfg.src_h, cfg.dst_w, cfg.dst_h,
-            if cfg.dst_w != cfg.src_w || cfg.dst_h != cfg.src_h { "Smart 2-Tier" } else { "OFF (Zero-Branch)" }
-        );
-        println!("New Frame (Pass 1+2+3) : {:.3} ms  (Est. Pass 1+2: {:.3} ms)", avg_new, pass12_est);
-        println!("VBlank Interp (Pass 3) : {:.3} ms", avg_interp);
-        println!("2x Avg GPU Cost / Out  : {:.3} ms  (Max Engine Throughput: {:.0} FPS)", avg_pair_per_out, 1000.0 / avg_pair_per_out.max(0.01));
-
-        if cfg.dump_ppm {
-            // 連續 3 幀正向運鏡 (-24 -> 0 -> +24)，讓 HUD 鎖定與時間先驗完全收斂後擷取中間幀
-            for _ in 0..2 {
-                run_step(f0_img, f0_view, 1.0, 1);
-                run_step(f1_img, f1_view, 1.0, 1);
-                run_step(f2_img, f2_view, 1.0, 1);
-            }
-            run_step(f2_img, f2_view, 0.5, 0);
-
+        let readback_and_save = |out_path: &str| {
             device.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).unwrap();
             let b_src = [vk::ImageMemoryBarrier2::default()
                 .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
@@ -466,26 +535,92 @@ fn main() {
                 .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
                 .image_extent(vk::Extent3D { width: cfg.dst_w, height: cfg.dst_h, depth: 1 })];
             device.cmd_copy_image_to_buffer(cmd, dst_img, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, stg_buf, &copy);
+            let b_back = [vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+                .src_access_mask(vk::AccessFlags2::TRANSFER_READ)
+                .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+                .dst_access_mask(vk::AccessFlags2::SHADER_STORAGE_WRITE)
+                .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                .new_layout(vk::ImageLayout::GENERAL)
+                .image(dst_img)
+                .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1))];
+            device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&b_back));
             device.end_command_buffer(cmd).unwrap();
             device.queue_submit(queue, &[vk::SubmitInfo::default().command_buffers(&[cmd])], fence).unwrap();
             device.wait_for_fences(&[fence], true, u64::MAX).unwrap();
+            device.reset_fences(&[fence]).unwrap();
 
             let out_slice = std::slice::from_raw_parts(stg_ptr, (cfg.dst_w * cfg.dst_h * 4) as usize);
-            write_ppm("cedryu_f1.ppm", cfg.src_w, cfg.src_h, &f1_data);
-            write_ppm("cedryu_f2.ppm", cfg.src_w, cfg.src_h, &f2_data);
-            write_ppm("cedryu_interp_05.ppm", cfg.dst_w, cfg.dst_h, out_slice);
-            println!("Saved PPM snapshots: cedryu_f1.ppm, cedryu_f2.ppm, cedryu_interp_05.ppm");
+            write_ppm(out_path, cfg.dst_w, cfg.dst_h, out_slice);
+        };
+
+        // 外部序列模式：先在完全乾淨、無循環污染的狀態下依序送入所有影格並匯出中間幀
+        if external_mode {
+            for &(si, _, sv) in &src_imgs {
+                run_step(si, sv, 1.0, 1);
+            }
+            let &(last_img, _, last_view) = src_imgs.last().unwrap();
+            run_step(last_img, last_view, cfg.alpha, 0);
+            if cfg.dump_ppm {
+                readback_and_save(&cfg.out_ppm);
+                println!("Saved external interpolated PPM: {} (alpha={:.2})", cfg.out_ppm, cfg.alpha);
+            }
+        } else {
+            for &(si, _, sv) in &src_imgs {
+                run_step(si, sv, 1.0, 1);
+            }
+        }
+
+        if cfg.frames > 0 {
+            let mut sum_new_ms = 0.0;
+            let mut sum_interp_ms = 0.0;
+            let n_src = src_imgs.len();
+            for i in 0..cfg.frames {
+                let (si, _, sv) = src_imgs[(i as usize) % n_src];
+                sum_new_ms += run_step(si, sv, 1.0, 1);
+                sum_interp_ms += run_step(si, sv, cfg.alpha, 0);
+            }
+            let avg_new = sum_new_ms / cfg.frames as f64;
+            let avg_interp = sum_interp_ms / cfg.frames as f64;
+            let avg_pair_per_out = (avg_new + avg_interp) * 0.5;
+            let pass12_est = (avg_new - avg_interp).max(0.0);
+
+            println!(
+                "Resolution : {}x{} -> {}x{} (Upscale: {})",
+                cfg.src_w, cfg.src_h, cfg.dst_w, cfg.dst_h,
+                if cfg.dst_w != cfg.src_w || cfg.dst_h != cfg.src_h { "Smart 2-Tier" } else { "OFF (Zero-Branch)" }
+            );
+            println!("New Frame (Pass 1+2+3) : {:.3} ms  (Est. Pass 1+2: {:.3} ms)", avg_new, pass12_est);
+            println!("VBlank Interp (Pass 3) : {:.3} ms", avg_interp);
+            println!("2x Avg GPU Cost / Out  : {:.3} ms  (Max Engine Throughput: {:.0} FPS)", avg_pair_per_out, 1000.0 / avg_pair_per_out.max(0.01));
+        }
+
+        if cfg.dump_ppm && !external_mode {
+            for _ in 0..2 {
+                for &(si, _, sv) in &src_imgs {
+                    run_step(si, sv, 1.0, 1);
+                }
+            }
+            let &(last_img, _, last_view) = src_imgs.last().unwrap();
+            run_step(last_img, last_view, cfg.alpha, 0);
+            readback_and_save(&cfg.out_ppm);
+            write_ppm("cedryu_f1.ppm", cfg.src_w, cfg.src_h, &frame_buffers[1]);
+            write_ppm("cedryu_f2.ppm", cfg.src_w, cfg.src_h, &frame_buffers[2]);
+            println!("Saved PPM snapshots: cedryu_f1.ppm, cedryu_f2.ppm, {}", cfg.out_ppm);
         }
 
         cedryu_destroy(ctx);
         device.unmap_memory(stg_mem);
         device.destroy_buffer(stg_buf, None);
         device.free_memory(stg_mem, None);
-        for (i, m, v) in [(f0_img, f0_mem, f0_view), (f1_img, f1_mem, f1_view), (f2_img, f2_mem, f2_view), (dst_img, dst_mem, dst_view)] {
+        for (i, m, v) in src_imgs {
             device.destroy_image_view(v, None);
             device.destroy_image(i, None);
             device.free_memory(m, None);
         }
+        device.destroy_image_view(dst_view, None);
+        device.destroy_image(dst_img, None);
+        device.free_memory(dst_mem, None);
         if let Some(qp) = query_pool { device.destroy_query_pool(qp, None); }
         device.destroy_fence(fence, None);
         device.destroy_command_pool(pool, None);

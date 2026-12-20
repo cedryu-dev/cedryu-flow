@@ -6,12 +6,14 @@ use std::process::Command;
 struct Variant {
     suffix: &'static str,
     defines: &'static [&'static str],
+    run_spirv_opt: bool,
 }
 
 const VARIANTS: &[Variant] = &[
-    Variant { suffix: "amd",       defines: &["-DPROFILE_AMD=1", "-DUSE_SUBGROUP=1"] },
-    Variant { suffix: "nvidia",    defines: &["-DPROFILE_NVIDIA=1", "-DUSE_SUBGROUP=1"] },
-    Variant { suffix: "universal", defines: &["-DPROFILE_UNIVERSAL=1"] },
+    Variant { suffix: "amd",          defines: &["-DPROFILE_AMD=1", "-DUSE_SUBGROUP=1"],       run_spirv_opt: false },
+    Variant { suffix: "nvidia",       defines: &["-DPROFILE_NVIDIA=1", "-DUSE_SUBGROUP=1"],    run_spirv_opt: true  },
+    Variant { suffix: "universal_sg", defines: &["-DPROFILE_UNIVERSAL=1", "-DUSE_SUBGROUP=1"], run_spirv_opt: false },
+    Variant { suffix: "universal",    defines: &["-DPROFILE_UNIVERSAL=1"],                     run_spirv_opt: false },
 ];
 
 const SHADERS: &[(&str, &str)] = &[
@@ -30,7 +32,11 @@ fn detect_compiler() -> (&'static str, bool) {
     }
 }
 
-fn compile_shader(compiler: &str, is_glslang: bool, src: &Path, out: &Path, defines: &[&str]) {
+fn has_spirv_opt() -> bool {
+    Command::new("spirv-opt").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+fn compile_shader(compiler: &str, is_glslang: bool, use_spirv_opt: bool, src: &Path, out: &Path, defines: &[&str]) {
     let mut cmd = Command::new(compiler);
     if is_glslang {
         cmd.args(["-V", "--target-env", "vulkan1.3", "-Ishaders"]);
@@ -52,17 +58,35 @@ fn compile_shader(compiler: &str, is_glslang: bool, src: &Path, out: &Path, defi
             String::from_utf8_lossy(&output.stderr)
         );
     }
+
+    if is_glslang && use_spirv_opt {
+        let opt_out = Command::new("spirv-opt")
+            .args(["-O", "--target-env=vulkan1.3"])
+            .arg(out)
+            .arg("-o")
+            .arg(out)
+            .output()
+            .expect("Failed to spawn spirv-opt");
+        if !opt_out.status.success() {
+            panic!(
+                "spirv-opt failed for {}\nSTDERR:\n{}",
+                out.display(),
+                String::from_utf8_lossy(&opt_out.stderr)
+            );
+        }
+    }
 }
 
 fn main() {
     println!("cargo:rerun-if-changed=shaders");
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR not set"));
     let (compiler, is_glslang) = detect_compiler();
+    let use_spirv_opt = has_spirv_opt();
     for (name, rel_path) in SHADERS {
         let src = Path::new(rel_path);
         for var in VARIANTS {
             let out_file = out_dir.join(format!("{}_{}.spv", name, var.suffix));
-            compile_shader(compiler, is_glslang, src, &out_file, var.defines);
+            compile_shader(compiler, is_glslang, use_spirv_opt && var.run_spirv_opt, src, &out_file, var.defines);
         }
     }
 }

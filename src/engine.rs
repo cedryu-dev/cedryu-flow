@@ -250,7 +250,7 @@ impl CedryuEngine {
                 .map_err(|e| format!("create_pipeline_layout: {e:?}"))?
         };
 
-        let spv = load_embedded_spirv(caps.profile);
+        let spv = load_embedded_spirv(caps.profile, caps.subgroup_arith);
         let pipe_stage1 = create_compute_pipeline(&device, pipe_layout, spv.stage1, None)?;
 
         let s2_spec = Stage2Spec {
@@ -443,8 +443,8 @@ impl CedryuEngine {
 
         let flow_gx = div_ceil(res.flow_w, 16);
         let flow_gy = div_ceil(res.flow_h, 16);
-        let dst_gx = div_ceil(desc.dst_width, 16);
-        let dst_gy = div_ceil(desc.dst_height, 16);
+        let dst_gx = div_ceil(desc.dst_width, 8);
+        let dst_gy = div_ceil(desc.dst_height, 8);
 
         unsafe {
             self.device.cmd_bind_descriptor_sets(
