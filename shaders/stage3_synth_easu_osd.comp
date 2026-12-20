@@ -125,22 +125,24 @@ void main() {
     } else {
         float a = clamp(pc.alpha, 0.0, 1.0);
 
-        // 全解析度聯合色彩導引光流選邊
+        // 全解析度 textureGather 光流選邊 + 兩階早退 err_c 搜尋
         vec2 fcoord = uv * vec2(flow_size) - 0.5;
-        vec2 fbase = floor(fcoord);
-        vec2 ff = clamp(fcoord - fbase, 0.0, 1.0);
-        vec4 fd00 = texture(u_RefinedFlowTex, (fbase + vec2(0.5, 0.5)) * inv_flow);
-        vec4 fd10 = texture(u_RefinedFlowTex, (fbase + vec2(1.5, 0.5)) * inv_flow);
-        vec4 fd01 = texture(u_RefinedFlowTex, (fbase + vec2(0.5, 1.5)) * inv_flow);
-        vec4 fd11 = texture(u_RefinedFlowTex, (fbase + vec2(1.5, 1.5)) * inv_flow);
+        vec2 ff = clamp(fcoord - floor(fcoord), 0.0, 1.0);
+        vec4 gx = textureGather(u_RefinedFlowTex, uv, 0);
+        vec4 gy = textureGather(u_RefinedFlowTex, uv, 1);
+        vec4 gz = textureGather(u_RefinedFlowTex, uv, 2);
+
+        vec4 fd00 = vec4(gx.w, gy.w, gz.w, 0.0);
+        vec4 fd10 = vec4(gx.z, gy.z, gz.z, 0.0);
+        vec4 fd01 = vec4(gx.x, gy.x, gz.x, 0.0);
+        vec4 fd11 = vec4(gx.y, gy.y, gz.y, 0.0);
 
         vec4 flow_data = mix(mix(fd00, fd10, ff.x), mix(fd01, fd11, ff.x), ff.y);
-        float max_spread = max(
-            max(length(fd00.xy - fd11.xy), length(fd10.xy - fd01.xy)),
-            max(length(fd00.xy - fd10.xy), length(fd00.xy - fd01.xy))
-        );
+        float sx = max(max(gx.x, gx.y), max(gx.z, gx.w)) - min(min(gx.x, gx.y), min(gx.z, gx.w));
+        float sy = max(max(gy.x, gy.y), max(gy.z, gy.w)) - min(min(gy.x, gy.y), min(gy.z, gy.w));
+        float max_spread = max(sx, sy);
 
-        if (max_spread > 0.75) {
+        if (max_spread > 0.65) {
             vec4 cands[4] = vec4[4](fd00, fd10, fd01, fd11);
             float bil_w[4] = float[4](
                 (1.0 - ff.x) * (1.0 - ff.y),
@@ -165,20 +167,16 @@ void main() {
 
         vec2 flow_px = flow_data.xy;
         vec2 flow_uv = flow_px * inv_flow;
-
         vec2 uv_prev = uv + flow_uv * a;
         vec2 uv_curr = uv - flow_uv * (1.0 - a);
-
         vec3 c_prev = sample_interp(u_PrevSrc, uv_prev, vec2(src_size), inv_src);
         vec3 c_curr = sample_interp(u_CurrSrc, uv_curr, vec2(src_size), inv_src);
-
         bool in_p = all(greaterThanEqual(uv_prev, vec2(0.0))) && all(lessThanEqual(uv_prev, vec2(1.0)));
         bool in_c = all(greaterThanEqual(uv_curr, vec2(0.0))) && all(lessThanEqual(uv_curr, vec2(1.0)));
-
         vec3 dc = c_prev - c_curr;
         float col_diff2 = dot(dc, dc);
 
-        if (in_p && in_c && (col_diff2 > 0.0036 || max_spread > 0.50 || flow_data.z < 0.72)) {
+        if (in_p && in_c && (col_diff2 > 0.0036 || max_spread > 0.55 || flow_data.z < 0.68)) {
             vec4 fc_self = texture(u_RefinedFlowTex, uv_curr);
             float err_c_self = length(fc_self.xy - flow_px);
             if (col_diff2 > 0.0036 || err_c_self > 3.2) {
@@ -186,7 +184,6 @@ void main() {
                 float best_err2 = col_diff2;
                 vec4 best_fd = flow_data;
                 bool found = false;
-
 #define TRY_CAND(CD_VAL) { \
     vec4 cd = (CD_VAL); \
     vec2 dv = cd.xy - flow_px; \
@@ -221,7 +218,7 @@ void main() {
                 TRY_CAND(cR)
                 TRY_CAND(cU)
                 TRY_CAND(cD)
-                if (best_cost > 0.012) {
+                if (best_err2 > 0.0049 || best_cost > 0.042) {
                     vec4 cL2 = texture(u_RefinedFlowTex, clamp(uv + vec2(-10.0,   0.0) * inv_flow, vec2(0.0), vec2(1.0)));
                     vec4 cR2 = texture(u_RefinedFlowTex, clamp(uv + vec2( 10.0,   0.0) * inv_flow, vec2(0.0), vec2(1.0)));
                     vec4 cU2 = texture(u_RefinedFlowTex, clamp(uv + vec2(  0.0, -10.0) * inv_flow, vec2(0.0), vec2(1.0)));
