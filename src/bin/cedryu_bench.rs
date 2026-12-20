@@ -554,10 +554,12 @@ fn main() {
             write_ppm(out_path, cfg.dst_w, cfg.dst_h, out_slice);
         };
 
+        let key_alpha = if cfg.mode == 1 { 0.0 } else { 1.0 };
+
         // 外部序列模式：先在完全乾淨、無循環污染的狀態下依序送入所有影格並匯出中間幀
         if external_mode {
             for &(si, _, sv) in &src_imgs {
-                run_step(si, sv, 1.0, 1);
+                run_step(si, sv, key_alpha, 1);
             }
             let &(last_img, _, last_view) = src_imgs.last().unwrap();
             run_step(last_img, last_view, cfg.alpha, 0);
@@ -567,7 +569,7 @@ fn main() {
             }
         } else {
             for &(si, _, sv) in &src_imgs {
-                run_step(si, sv, 1.0, 1);
+                run_step(si, sv, key_alpha, 1);
             }
         }
 
@@ -578,8 +580,8 @@ fn main() {
             let n_src = src_imgs.len();
             for i in 0..cfg.frames {
                 let (si, _, sv) = src_imgs[(i as usize) % n_src];
-                sum_new_ms += run_step(si, sv, 1.0, 1);
-                sum_pass_ms += run_step(si, sv, 1.0, 0);
+                sum_new_ms += run_step(si, sv, key_alpha, 1);
+                sum_pass_ms += run_step(si, sv, key_alpha, 0);
                 sum_interp_ms += run_step(si, sv, cfg.alpha, 0);
             }
             let avg_new = sum_new_ms / cfg.frames as f64;
@@ -608,7 +610,7 @@ fn main() {
         if cfg.dump_ppm && !external_mode {
             for _ in 0..2 {
                 for &(si, _, sv) in &src_imgs {
-                    run_step(si, sv, 1.0, 1);
+                    run_step(si, sv, key_alpha, 1);
                 }
             }
             let &(last_img, _, last_view) = src_imgs.last().unwrap();
