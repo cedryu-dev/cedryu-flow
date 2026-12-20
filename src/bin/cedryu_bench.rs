@@ -573,26 +573,36 @@ fn main() {
 
         if cfg.frames > 0 {
             let mut sum_new_ms = 0.0;
+            let mut sum_pass_ms = 0.0;
             let mut sum_interp_ms = 0.0;
             let n_src = src_imgs.len();
             for i in 0..cfg.frames {
                 let (si, _, sv) = src_imgs[(i as usize) % n_src];
                 sum_new_ms += run_step(si, sv, 1.0, 1);
+                sum_pass_ms += run_step(si, sv, 1.0, 0);
                 sum_interp_ms += run_step(si, sv, cfg.alpha, 0);
             }
             let avg_new = sum_new_ms / cfg.frames as f64;
+            let avg_pass = sum_pass_ms / cfg.frames as f64;
             let avg_interp = sum_interp_ms / cfg.frames as f64;
             let avg_pair_per_out = (avg_new + avg_interp) * 0.5;
-            let pass12_est = (avg_new - avg_interp).max(0.0);
+            let pass12_ms = (avg_new - avg_pass).max(0.0);
 
             println!(
                 "Resolution : {}x{} -> {}x{} (Upscale: {})",
                 cfg.src_w, cfg.src_h, cfg.dst_w, cfg.dst_h,
                 if cfg.dst_w != cfg.src_w || cfg.dst_h != cfg.src_h { "Smart 2-Tier" } else { "OFF (Zero-Branch)" }
             );
-            println!("New Frame (Pass 1+2+3) : {:.3} ms  (Est. Pass 1+2: {:.3} ms)", avg_new, pass12_est);
+            println!(
+                "New Frame (Pass 1+2+3) : {:.3} ms  (Pass 1+2: {:.3} ms | Pass 3 Passthrough: {:.3} ms)",
+                avg_new, pass12_ms, avg_pass
+            );
             println!("VBlank Interp (Pass 3) : {:.3} ms", avg_interp);
-            println!("2x Avg GPU Cost / Out  : {:.3} ms  (Max Engine Throughput: {:.0} FPS)", avg_pair_per_out, 1000.0 / avg_pair_per_out.max(0.01));
+            println!(
+                "2x Avg GPU Cost / Out  : {:.3} ms  (Max Engine Throughput: {:.0} FPS)",
+                avg_pair_per_out,
+                1000.0 / avg_pair_per_out.max(0.01)
+            );
         }
 
         if cfg.dump_ppm && !external_mode {

@@ -16,7 +16,6 @@ path = "src/bin/cedryu_bench.rs"
 [dependencies]
 ash = "0.38"
 bytemuck = { version = "1.18", features = ["derive"] }
-libc = "0.2"
 
 [profile.release]
 opt-level = 3

@@ -1,0 +1,9 @@
+/target/
+/*.ppm
+tests/real_sim/v7*.ppm
+*.bak
+*.log
+/tests/
+
+__pycache__/
+*.pyc
