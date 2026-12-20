@@ -7,3 +7,4 @@ tests/real_sim/v7*.ppm
 
 __pycache__/
 *.pyc
+/tools/
