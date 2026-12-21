@@ -39,7 +39,7 @@ fn parse_args() -> BenchConfig {
         mode: 0,
         flow_scale: 0.0,
         alpha: 0.5,
-        sharpness: 0.30,
+        sharpness: 0.15,
         osd: true,
         dump_ppm: false,
         debug_flags: 0,
@@ -58,6 +58,7 @@ fn parse_args() -> BenchConfig {
                 i += 1;
                 cfg.profile = match args[i].as_str() {
                     "amd" => 1,
+                    "intel" => 4,
                     "nvidia" => 2,
                     "universal" => 3,
                     _ => 0,

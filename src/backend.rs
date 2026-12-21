@@ -12,14 +12,16 @@ pub enum ActiveProfile {
     Amd = 1,
     Nvidia = 2,
     Universal = 3,
+    Intel = 4,
 }
 
 impl ActiveProfile {
     pub fn name(self) -> &'static str {
         match self {
-            ActiveProfile::Amd => "AMD (Wave32 / Async Compute)",
-            ActiveProfile::Nvidia => "NVIDIA (Warp32 / Subgroup)",
-            ActiveProfile::Universal => "Universal (Pure Vulkan 1.3)",
+            ActiveProfile::Amd => "AMD (RDNA Wave32 / GCN Wave64 Shuffle)",
+            ActiveProfile::Nvidia => "NVIDIA (Warp32 / Shuffle Zero-Barrier)",
+            ActiveProfile::Intel => "Intel (Xe/Arc Low-GRF Subgroup)",
+            ActiveProfile::Universal => "Universal (Vulkan 1.3)",
         }
     }
 }
@@ -30,9 +32,13 @@ pub struct BackendCaps {
     pub device_name: String,
     pub vendor_id: u32,
     pub vram_mb: u64,
+    pub subgroup_size: u32,
     pub subgroup_arith: bool,
-    pub quality_tier: u32,           // 1 = 3x3 LK 張量, 0 = 阻尼法向流
-    pub upscale_mode: u32,           // 1 = 智慧雙階 (省頻寬), 2 = 全時 5-Tap
+    pub subgroup_shuffle: bool,
+    pub subgroup_quad: bool,
+    pub timestamp_period: f32,
+    pub quality_tier: u32,           // 0 = 阻尼單輪 LK (實測更快且 PSNR 更高), 1 = 雙輪 LK
+    pub upscale_mode: u32,           // 1 = 智慧 5-Tap, 2 = 高階 5-Tap
     pub use_ofa_input: bool,
     pub history_format: vk::Format,
     pub flow_scale: f32,
@@ -56,13 +62,27 @@ pub fn select_backend(
             .into_owned()
     };
 
-    let subgroup_arith = subgroup_props.supported_stages.contains(vk::ShaderStageFlags::COMPUTE)
+    let sg_size = subgroup_props.subgroup_size;
+    let sg_compute = subgroup_props
+        .supported_stages
+        .contains(vk::ShaderStageFlags::COMPUTE);
+    let subgroup_arith = sg_compute
         && subgroup_props
             .supported_operations
             .contains(vk::SubgroupFeatureFlags::BASIC | vk::SubgroupFeatureFlags::ARITHMETIC)
-        && subgroup_props.subgroup_size >= 8;
+        && sg_size >= 8;
+    let subgroup_shuffle = subgroup_arith
+        && subgroup_props
+            .supported_operations
+            .contains(vk::SubgroupFeatureFlags::SHUFFLE)
+        && sg_size.is_power_of_two()
+        && sg_size <= 64
+        && (256 % sg_size == 0);
+    let subgroup_quad = subgroup_shuffle
+        && subgroup_props
+            .supported_operations
+            .contains(vk::SubgroupFeatureFlags::QUAD);
 
-    // 偵測獨佔顯存容量，自動決定預設光流縮放與升頻策略
     let mem_props = unsafe { instance.get_physical_device_memory_properties(pdev) };
     let vram_bytes: u64 = mem_props.memory_heaps[..mem_props.memory_heap_count as usize]
         .iter()
@@ -76,20 +96,24 @@ pub fn select_backend(
         1 => ActiveProfile::Amd,
         2 => ActiveProfile::Nvidia,
         3 => ActiveProfile::Universal,
+        4 => ActiveProfile::Intel,
         _ => match props.vendor_id {
             VENDOR_AMD => ActiveProfile::Amd,
             VENDOR_NVIDIA => ActiveProfile::Nvidia,
+            VENDOR_INTEL => ActiveProfile::Intel,
             _ => ActiveProfile::Universal,
         },
     };
-    if !subgroup_arith {
+    let need_shuffle = matches!(profile, ActiveProfile::Nvidia | ActiveProfile::Amd);
+    if (need_shuffle && !subgroup_shuffle) || (profile == ActiveProfile::Intel && !subgroup_arith) {
         profile = ActiveProfile::Universal;
     }
 
     let history_format = probe_history_format(instance, pdev);
 
-    // 若呼叫端傳入 0.0 則依顯存自動分級：<= 4.5GB 採 0.35 (極速省顯存)，> 4.5GB 採 0.50
-    let auto_scale = if vram_mb > 0 && vram_mb <= 4608 { 0.40 } else { 0.50 };
+    // 3A 60 FPS 黃金倍率：內顯 (iGPU) 或 <= 4.5GB 入門獨顯採 0.40，中高階獨顯採 0.50 (實測 realsim 37.27 dB)
+    let is_igpu = props.device_type == vk::PhysicalDeviceType::INTEGRATED_GPU;
+    let auto_scale = if is_igpu || (vram_mb > 0 && vram_mb <= 4608) { 0.40 } else { 0.50 };
     let flow_scale = if requested_flow_scale.is_finite()
         && requested_flow_scale >= 0.25
         && requested_flow_scale <= 1.0
@@ -99,9 +123,7 @@ pub fn select_backend(
         auto_scale
     };
 
-    // 9GB 以上高階卡啟用全時 5-Tap 升頻，其餘啟用智慧雙階升頻 (大幅省頻寬)
     let upscale_mode = if vram_mb >= 9216 { 2 } else { 1 };
-    // 單輪 LK (QUALITY_TIER=0) 於雙卡 720p/1080p 實測皆更快且 PSNR 更高
     let quality_tier = 0;
 
     BackendCaps {
@@ -109,7 +131,11 @@ pub fn select_backend(
         device_name,
         vendor_id: props.vendor_id,
         vram_mb,
+        subgroup_size: sg_size,
         subgroup_arith,
+        subgroup_shuffle,
+        subgroup_quad,
+        timestamp_period: props.limits.timestamp_period,
         quality_tier,
         upscale_mode,
         use_ofa_input: false,
@@ -143,20 +169,35 @@ pub struct ShaderBinaries {
     pub stage3: &'static [u8],
 }
 
-pub fn load_embedded_spirv(profile: ActiveProfile, subgroup_arith: bool) -> ShaderBinaries {
-    match profile {
-        ActiveProfile::Amd => ShaderBinaries {
-            stage1: include_bytes!(concat!(env!("OUT_DIR"), "/stage1_spd_pyramid_amd.spv")),
-            stage2: include_bytes!(concat!(env!("OUT_DIR"), "/stage2_flow_refine_amd.spv")),
-            stage3: include_bytes!(concat!(env!("OUT_DIR"), "/stage3_synth_easu_osd_amd.spv")),
-        },
+pub fn load_embedded_spirv(caps: &BackendCaps) -> ShaderBinaries {
+    match caps.profile {
+        ActiveProfile::Amd => {
+            if caps.subgroup_size <= 32 && caps.subgroup_quad {
+                ShaderBinaries {
+                    stage1: include_bytes!(concat!(env!("OUT_DIR"), "/stage1_spd_pyramid_amd_w32.spv")),
+                    stage2: include_bytes!(concat!(env!("OUT_DIR"), "/stage2_flow_refine_amd_w32.spv")),
+                    stage3: include_bytes!(concat!(env!("OUT_DIR"), "/stage3_synth_easu_osd_amd_w32.spv")),
+                }
+            } else {
+                ShaderBinaries {
+                    stage1: include_bytes!(concat!(env!("OUT_DIR"), "/stage1_spd_pyramid_amd_w64.spv")),
+                    stage2: include_bytes!(concat!(env!("OUT_DIR"), "/stage2_flow_refine_amd_w64.spv")),
+                    stage3: include_bytes!(concat!(env!("OUT_DIR"), "/stage3_synth_easu_osd_amd_w64.spv")),
+                }
+            }
+        }
         ActiveProfile::Nvidia => ShaderBinaries {
             stage1: include_bytes!(concat!(env!("OUT_DIR"), "/stage1_spd_pyramid_nvidia.spv")),
             stage2: include_bytes!(concat!(env!("OUT_DIR"), "/stage2_flow_refine_nvidia.spv")),
             stage3: include_bytes!(concat!(env!("OUT_DIR"), "/stage3_synth_easu_osd_nvidia.spv")),
         },
+        ActiveProfile::Intel => ShaderBinaries {
+            stage1: include_bytes!(concat!(env!("OUT_DIR"), "/stage1_spd_pyramid_intel.spv")),
+            stage2: include_bytes!(concat!(env!("OUT_DIR"), "/stage2_flow_refine_intel.spv")),
+            stage3: include_bytes!(concat!(env!("OUT_DIR"), "/stage3_synth_easu_osd_intel.spv")),
+        },
         ActiveProfile::Universal => {
-            if subgroup_arith {
+            if caps.subgroup_arith {
                 ShaderBinaries {
                     stage1: include_bytes!(concat!(env!("OUT_DIR"), "/stage1_spd_pyramid_universal_sg.spv")),
                     stage2: include_bytes!(concat!(env!("OUT_DIR"), "/stage2_flow_refine_universal_sg.spv")),

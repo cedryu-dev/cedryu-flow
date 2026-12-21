@@ -11,16 +11,18 @@
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
-layout(set = 0, binding = 0) uniform sampler2D u_CurrSrc;
-layout(set = 0, binding = 3, rgba8ui) writeonly uniform uimage2D u_CurrFeatL0;
-layout(set = 0, binding = 4, rgba8ui) writeonly uniform uimage2D u_CurrFeatL1;
-layout(set = 0, binding = 5, rgba8ui) writeonly uniform uimage2D u_CurrFeatL2;
-layout(set = 0, binding = 7) uniform usampler2D u_PrevFeatTex;
+layout(set = 0, binding = 0)  uniform sampler2D u_CurrSrc;
+layout(set = 0, binding = 3,  rgba8ui) writeonly uniform uimage2D u_CurrFeatL0;
+layout(set = 0, binding = 4,  rgba8ui) writeonly uniform uimage2D u_CurrFeatL1;
+layout(set = 0, binding = 5,  rgba8ui) writeonly uniform uimage2D u_CurrFeatL2;
+layout(set = 0, binding = 7)  uniform usampler2D u_PrevFeatTex;
+layout(set = 0, binding = 19, rgba8ui) writeonly uniform uimage2D u_CurrFeatL3;
 
 shared float s_L[18][19];
 shared vec2  s_ab[16][17];
 shared vec3  s_l1[8][9];
 shared vec3  s_l2[4][5];
+shared vec3  s_l3[2][3];
 #if defined(USE_SUBGROUP)
 shared uint  s_sg_diff[32];
 shared uint  s_sg_valid[32];
@@ -165,6 +167,37 @@ void main() {
                 s_l2[yp][xm].x, s_l2[yp][lx2].x, s_l2[yp][xp].x
             );
             imageStore(u_CurrFeatL2, gid2, pack_oklab_census(s_l2[ly2][lx2], cen2));
+        }
+    }
+
+    // 第 4 層 L3 (flow_size >> 3)：單趟順手降採樣，確保高 FlowScale 仍保有完整大位移感受野
+    if (tid < 4u) {
+        int lx3 = int(tid & 1u);
+        int ly3 = int(tid >> 1u);
+        int x0 = lx3 * 2, y0 = ly3 * 2;
+        s_l3[ly3][lx3] = 0.25 * (
+            s_l2[y0][x0] + s_l2[y0][x0 + 1] +
+            s_l2[y0 + 1][x0] + s_l2[y0 + 1][x0 + 1]
+        );
+    }
+    barrier();
+
+    ivec2 l3_size = max(flow_size >> 3, ivec2(1));
+    if (tid < 4u) {
+        int lx3 = int(tid & 1u);
+        int ly3 = int(tid >> 1u);
+        ivec2 gid3 = ivec2(gl_WorkGroupID.xy) * 2 + ivec2(lx3, ly3);
+        if (gid3.x < l3_size.x && gid3.y < l3_size.y) {
+            int xm = max(lx3 - 1, 0), xp = min(lx3 + 1, 1);
+            int ym = max(ly3 - 1, 0), yp = min(ly3 + 1, 1);
+            float c = s_l3[ly3][lx3].x;
+            uint cen3 = compute_census_3x3(
+                c,
+                s_l3[ym][xm].x, s_l3[ym][lx3].x, s_l3[ym][xp].x,
+                s_l3[ly3][xm].x,                 s_l3[ly3][xp].x,
+                s_l3[yp][xm].x, s_l3[yp][lx3].x, s_l3[yp][xp].x
+            );
+            imageStore(u_CurrFeatL3, gid3, pack_oklab_census(s_l3[ly3][lx3], cen3));
         }
     }
 

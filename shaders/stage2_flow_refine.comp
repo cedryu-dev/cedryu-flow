@@ -5,6 +5,9 @@
 #extension GL_KHR_shader_subgroup_basic : enable
 #extension GL_KHR_shader_subgroup_arithmetic : enable
 #endif
+#if defined(USE_SHUFFLE)
+#extension GL_KHR_shader_subgroup_shuffle : enable
+#endif
 
 #include "common/push_constants.glsl"
 #include "common/oklab_census.glsl"
@@ -12,7 +15,7 @@
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
 #ifndef USE_L12_SMEM
-#if defined(PROFILE_NVIDIA)
+#if defined(PROFILE_NVIDIA) || defined(PROFILE_AMD)
 #define USE_L12_SMEM 1
 #else
 #define USE_L12_SMEM 0
@@ -20,7 +23,7 @@ layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 #endif
 
 #ifndef USE_PACKED_LAB
-#if defined(PROFILE_NVIDIA)
+#if defined(PROFILE_NVIDIA) || defined(PROFILE_AMD)
 #define USE_PACKED_LAB 1
 #else
 #define USE_PACKED_LAB 0
@@ -28,7 +31,7 @@ layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 #endif
 
 layout(constant_id = 0) const uint USE_OFA_INPUT = 0u;
-layout(constant_id = 1) const uint QUALITY_TIER  = 1u;
+layout(constant_id = 1) const uint QUALITY_TIER  = 0u;
 
 layout(set = 0, binding = 6)  uniform usampler2D u_CurrFeatTex;
 layout(set = 0, binding = 7)  uniform usampler2D u_PrevFeatTex;
@@ -51,6 +54,8 @@ shared uint  s_feat_l2[8][9];
 shared vec2  s_prior_l2[16];
 shared vec2  s_prior_l1[64];
 #endif
+shared vec2  s_v_l3[2][3];
+shared uint  s_need_l3;
 shared vec2  s_v_l2[4][5];
 shared vec2  s_v_l1[8][9];
 shared vec4  s_flow[16][17];
@@ -84,7 +89,30 @@ vec3 load_lab_curr(int y, int x) {
 }
 #endif
 
+float patch_cost_5tap_l3(ivec2 p, ivec2 q, ivec2 lim) {
+    float c = feat_match_cost(fetch_lod(u_CurrFeatTex, p, 3, lim),
+                              fetch_lod(u_PrevFeatTex, q, 3, lim)) * 2.0;
+    c += feat_match_cost(fetch_lod(u_CurrFeatTex, p + ivec2( 1, 0), 3, lim),
+                         fetch_lod(u_PrevFeatTex, q + ivec2( 1, 0), 3, lim));
+    c += feat_match_cost(fetch_lod(u_CurrFeatTex, p + ivec2(-1, 0), 3, lim),
+                         fetch_lod(u_PrevFeatTex, q + ivec2(-1, 0), 3, lim));
+    c += feat_match_cost(fetch_lod(u_CurrFeatTex, p + ivec2( 0, 1), 3, lim),
+                         fetch_lod(u_PrevFeatTex, q + ivec2( 0, 1), 3, lim));
+    c += feat_match_cost(fetch_lod(u_CurrFeatTex, p + ivec2( 0,-1), 3, lim),
+                         fetch_lod(u_PrevFeatTex, q + ivec2( 0,-1), 3, lim));
+    return c * (1.0 / 6.0);
+}
+
 #if USE_L12_SMEM
+float l2_texture_grad(int lx2, int ly2, ivec2 p2, ivec2 lim) {
+    int sx = lx2 + 2, sy = ly2 + 2;
+    float lR = float(s_feat_l2[sy][sx + 1] & 255u);
+    float lL = float(s_feat_l2[sy][sx - 1] & 255u);
+    float lD = float(s_feat_l2[sy + 1][sx] & 255u);
+    float lU = float(s_feat_l2[sy - 1][sx] & 255u);
+    return (abs(lR - lL) + abs(lD - lU)) * (1.0 / 255.0);
+}
+
 float patch_cost_5tap_l1(int lx1, int ly1, ivec2 p1, ivec2 q, ivec2 lim) {
     int sx = lx1 + 1, sy = ly1 + 1;
     float c = feat_match_cost(unpack_feat_u32(s_feat_l1[sy][sx]),
@@ -131,6 +159,14 @@ float patch_cost_13tap_l2(int lx2, int ly2, ivec2 p2, ivec2 q, ivec2 lim) {
     return c * (1.0 / 14.0);
 }
 #else
+float l2_texture_grad(int lx2, int ly2, ivec2 p2, ivec2 lim) {
+    float lR = float(fetch_lod(u_CurrFeatTex, p2 + ivec2( 1, 0), 2, lim).r);
+    float lL = float(fetch_lod(u_CurrFeatTex, p2 + ivec2(-1, 0), 2, lim).r);
+    float lD = float(fetch_lod(u_CurrFeatTex, p2 + ivec2( 0, 1), 2, lim).r);
+    float lU = float(fetch_lod(u_CurrFeatTex, p2 + ivec2( 0,-1), 2, lim).r);
+    return (abs(lR - lL) + abs(lD - lU)) * (1.0 / 255.0);
+}
+
 float patch_cost_5tap_l1(int lx1, int ly1, ivec2 p, ivec2 q, ivec2 lim) {
     float c = feat_match_cost(fetch_lod(u_CurrFeatTex, p, 1, lim),
                               fetch_lod(u_PrevFeatTex, q, 1, lim)) * 2.0;
@@ -206,6 +242,10 @@ vec2 median3x3_vec2(vec2 v0, vec2 v1, vec2 v2, vec2 v3, vec2 v4, vec2 v5, vec2 v
     return max(min(v2, v4), min(max(v2, v4), v6));
 }
 
+float l3_reg(vec2 v, vec2 prior) {
+    return 0.0028 * length(v - prior) + 0.0012 * length(v);
+}
+
 float l2_reg(vec2 v, vec2 prior) {
     return 0.0016 * length(v - prior) + 0.0005 * length(v);
 }
@@ -213,6 +253,24 @@ float l2_reg(vec2 v, vec2 prior) {
 float l1_reg(vec2 v, vec2 prior) {
     return 0.0005 * length(v - prior) + 0.0002 * length(v);
 }
+
+#if defined(USE_SHUFFLE)
+void reduce_min8(inout vec2 v, inout float c) {
+    float oc = subgroupShuffleXor(c, 4u); vec2 ov = subgroupShuffleXor(v, 4u);
+    if (oc < c) { c = oc; v = ov; }
+    oc = subgroupShuffleXor(c, 2u); ov = subgroupShuffleXor(v, 2u);
+    if (oc < c) { c = oc; v = ov; }
+    oc = subgroupShuffleXor(c, 1u); ov = subgroupShuffleXor(v, 1u);
+    if (oc < c) { c = oc; v = ov; }
+}
+
+void reduce_min4(inout vec2 v, inout float c) {
+    float oc = subgroupShuffleXor(c, 2u); vec2 ov = subgroupShuffleXor(v, 2u);
+    if (oc < c) { c = oc; v = ov; }
+    oc = subgroupShuffleXor(c, 1u); ov = subgroupShuffleXor(v, 1u);
+    if (oc < c) { c = oc; v = ov; }
+}
+#endif
 
 void main() {
     ivec2 flow_size = unpack_u16x2(pc.flow_size_packed);
@@ -224,13 +282,23 @@ void main() {
     uint tid = gl_LocalInvocationIndex;
     bool in_bounds = (gid.x < flow_size.x && gid.y < flow_size.y);
 
+#if defined(USE_SHUFFLE)
+    uint sg_tid = gl_SubgroupID * gl_SubgroupSize + gl_SubgroupInvocationID;
+#else
+    uint sg_tid = tid;
+#endif
+
     ivec2 l1_size = max(flow_size >> 1, ivec2(1));
     ivec2 l2_size = max(flow_size >> 2, ivec2(1));
+    ivec2 l3_size = max(flow_size >> 3, ivec2(1));
     ivec2 p1_base = wg_origin >> 1;
     ivec2 p2_base = wg_origin >> 2;
+    ivec2 p3_base = wg_origin >> 3;
     vec2 inv_l1 = 1.0 / vec2(l1_size);
     vec2 inv_l2 = 1.0 / vec2(l2_size);
+    vec2 inv_l3 = 1.0 / vec2(l3_size);
 
+    if (tid == 0u) s_need_l3 = 0u;
     for (uint i = tid; i < 324u; i += 256u) {
         int hy = int(i / 18u);
         int hx = int(i % 18u);
@@ -270,6 +338,11 @@ void main() {
     barrier();
 
     vec3 lab_c = load_lab_curr(ly + 1, lx + 1);
+    vec3 lab_r = load_lab_curr(ly + 1, lx + 2);
+    vec3 lab_l = load_lab_curr(ly + 1, lx);
+    vec3 lab_d = load_lab_curr(ly + 2, lx + 1);
+    vec3 lab_u = load_lab_curr(ly,     lx + 1);
+    float grad_c = abs(lab_r.x - lab_l.x) + abs(lab_d.x - lab_u.x);
     vec2 uv = (vec2(clamp(gid, ivec2(0), flow_size - 1)) + 0.5) * inv_flow;
 
     vec2 v_bwd = vec2(0.0);
@@ -285,15 +358,148 @@ void main() {
             vec2( 1.0,  0.0), vec2(-1.0,  0.0), vec2( 0.0,  1.0), vec2( 0.0, -1.0),
             vec2( 1.0,  1.0), vec2(-1.0,  1.0), vec2( 1.0, -1.0), vec2(-1.0, -1.0)
         );
+        const vec2 nb_l3[8] = vec2[8](
+            vec2( 0.0,  0.0), vec2( 1.0,  0.0), vec2(-1.0,  0.0), vec2( 0.0,  1.0),
+            vec2( 0.0, -1.0), vec2( 1.0,  1.0), vec2(-1.0,  1.0), vec2( 1.0, -1.0)
+        );
 
-        uint p2_idx = tid >> 3u;
-        uint l2_lane = tid & 7u;
+        uint p2_idx = sg_tid >> 3u;
+        uint l2_lane = sg_tid & 7u;
         int lx2_t = int(p2_idx & 3u);
         int ly2_t = int(p2_idx >> 2u);
         ivec2 p2 = p2_base + ivec2(lx2_t, ly2_t);
         vec2 uv2 = (vec2(clamp(p2, ivec2(0), l2_size - 1)) + 0.5) * inv_l2;
         vec2 prior_l2 = vec2(0.0);
 
+#if defined(USE_SHUFFLE)
+        vec2 cur_v = vec2(0.0);
+        float cur_c = 0.0;
+        bool l2_textured = false;
+        if (sg_tid < 128u) {
+#if USE_L12_SMEM
+            prior_l2 = s_prior_l2[p2_idx];
+#else
+            prior_l2 = texture(u_PrevFlowTex, uv2).xy * 0.25;
+#endif
+            vec2 cand = vec2(0.0);
+            if      (l2_lane == 1u) cand = round(prior_l2);
+            else if (l2_lane == 2u) cand = round(input_prior * 0.25);
+            else if (l2_lane == 3u) cand = round(texture(u_PrevFlowTex, clamp(uv2 + vec2( 4.0,  0.0) * inv_l2, 0.0, 1.0)).xy * 0.25);
+            else if (l2_lane == 4u) cand = round(texture(u_PrevFlowTex, clamp(uv2 + vec2(-4.0,  0.0) * inv_l2, 0.0, 1.0)).xy * 0.25);
+            else if (l2_lane == 5u) cand = round(texture(u_PrevFlowTex, clamp(uv2 + vec2( 0.0,  4.0) * inv_l2, 0.0, 1.0)).xy * 0.25);
+            else if (l2_lane == 6u) cand = round(texture(u_PrevFlowTex, clamp(uv2 + vec2( 0.0, -4.0) * inv_l2, 0.0, 1.0)).xy * 0.25);
+            else if (l2_lane == 7u) cand = round(texture(u_PrevFlowTex, clamp(uv2 + vec2( 0.0, -8.0) * inv_l2, 0.0, 1.0)).xy * 0.25);
+
+            cur_v = cand;
+            cur_c = patch_cost_13tap_l2(lx2_t, ly2_t, p2, p2 + ivec2(cand), l2_size) + l2_reg(cand, prior_l2);
+            reduce_min8(cur_v, cur_c);
+
+            if (cur_c > 0.022) {
+                vec2 c2 = cur_v + nb8[l2_lane] * 2.0;
+                float cost2 = patch_cost_13tap_l2(lx2_t, ly2_t, p2, p2 + ivec2(c2), l2_size) + l2_reg(c2, prior_l2);
+                reduce_min8(c2, cost2);
+                if (cost2 < cur_c) { cur_v = c2; cur_c = cost2; }
+            }
+
+            bool imp = true;
+            for (int pass = 0; pass < 2; ++pass) {
+                if (imp) {
+                    vec2 c1 = cur_v + nb8[l2_lane];
+                    float cost1 = patch_cost_13tap_l2(lx2_t, ly2_t, p2, p2 + ivec2(c1), l2_size) + l2_reg(c1, prior_l2);
+                    reduce_min8(c1, cost1);
+                    if (cost1 < cur_c) { cur_v = c1; cur_c = cost1; imp = true; }
+                    else { imp = false; }
+                }
+            }
+
+            l2_textured = (cur_c > 0.042) && (l2_texture_grad(lx2_t, ly2_t, p2, l2_size) > 0.035);
+            if (l2_lane == 0u) {
+                s_v_l2[ly2_t][lx2_t] = cur_v;
+                if (l2_textured) s_need_l3 = 1u;
+            }
+        }
+        barrier();
+
+        if (s_need_l3 != 0u) {
+            if (sg_tid < 32u) {
+                uint p3_idx = sg_tid >> 3u;
+                uint l3_lane = sg_tid & 7u;
+                int lx3 = int(p3_idx & 1u);
+                int ly3 = int(p3_idx >> 1u);
+                ivec2 p3 = p3_base + ivec2(lx3, ly3);
+                vec2 uv3 = (vec2(clamp(p3, ivec2(0), l3_size - 1)) + 0.5) * inv_l3;
+                vec2 prior_l3 = texture(u_PrevFlowTex, uv3).xy * 0.125;
+                vec2 cand3 = vec2(0.0);
+                if      (l3_lane == 1u) cand3 = round(prior_l3);
+                else if (l3_lane == 2u) cand3 = vec2( 2.0,  0.0);
+                else if (l3_lane == 3u) cand3 = vec2(-2.0,  0.0);
+                else if (l3_lane == 4u) cand3 = vec2( 0.0,  2.0);
+                else if (l3_lane == 5u) cand3 = vec2( 0.0, -2.0);
+                else if (l3_lane == 6u) cand3 = vec2( 2.0,  2.0);
+                else if (l3_lane == 7u) cand3 = vec2(-2.0, -2.0);
+                float cost3 = patch_cost_5tap_l3(p3, p3 + ivec2(cand3), l3_size) + l3_reg(cand3, prior_l3);
+                reduce_min8(cand3, cost3);
+                if (cost3 > 0.018) {
+                    vec2 c_next = cand3 + nb8[l3_lane];
+                    float cost_n = patch_cost_5tap_l3(p3, p3 + ivec2(c_next), l3_size) + l3_reg(c_next, prior_l3);
+                    reduce_min8(c_next, cost_n);
+                    if (cost_n < cost3) { cand3 = c_next; cost3 = cost_n; }
+                }
+                if (l3_lane == 0u) {
+                    s_v_l3[ly3][lx3] = cand3;
+                }
+            }
+            barrier();
+
+            if (sg_tid < 128u && l2_textured) {
+                vec2 seed = s_v_l3[ly2_t >> 1][lx2_t >> 1] * 2.0;
+                vec2 r_v = seed + nb_l3[l2_lane];
+                float r_c = patch_cost_13tap_l2(lx2_t, ly2_t, p2, p2 + ivec2(r_v), l2_size) + l2_reg(r_v, prior_l2);
+                reduce_min8(r_v, r_c);
+                if (r_c + 0.006 < cur_c) {
+                    vec2 r2_v = r_v + nb8[l2_lane];
+                    float r2_c = patch_cost_13tap_l2(lx2_t, ly2_t, p2, p2 + ivec2(r2_v), l2_size) + l2_reg(r2_v, prior_l2);
+                    reduce_min8(r2_v, r2_c);
+                    if (r2_c < r_c) { r_v = r2_v; r_c = r2_c; }
+                    if (l2_lane == 0u) s_v_l2[ly2_t][lx2_t] = r_v;
+                }
+            }
+            barrier();
+        }
+
+        vec2 v_med2_out = vec2(0.0);
+        bool write_med2 = false;
+        if (sg_tid < 32u) {
+            uint pid = sg_tid >> 1u;
+            uint side = sg_tid & 1u;
+            int lx2 = int(pid & 3u);
+            int ly2 = int(pid >> 2u);
+            ivec2 p2m = p2_base + ivec2(lx2, ly2);
+            int xm2 = max(lx2 - 1, 0), xp2 = min(lx2 + 1, 3);
+            int ym2 = max(ly2 - 1, 0), yp2 = min(ly2 + 1, 3);
+            vec2 v_self = s_v_l2[ly2][lx2];
+            vec2 v_med2 = median3x3_vec2(
+                s_v_l2[ym2][xm2], s_v_l2[ym2][lx2], s_v_l2[ym2][xp2],
+                s_v_l2[ly2][xm2], v_self,           s_v_l2[ly2][xp2],
+                s_v_l2[yp2][xm2], s_v_l2[yp2][lx2], s_v_l2[yp2][xp2]
+            );
+            if (any(notEqual(v_med2, v_self))) {
+                vec2 tv = (side == 0u) ? v_self : v_med2;
+                float c = patch_cost_13tap_l2(lx2, ly2, p2m, p2m + ivec2(tv), l2_size);
+                float c_other = subgroupShuffleXor(c, 1u);
+                if (side == 0u && c_other <= c + 0.008) {
+                    v_med2_out = v_med2;
+                    write_med2 = true;
+                }
+            }
+        }
+        barrier();
+        if (write_med2) {
+            uint pid = sg_tid >> 1u;
+            s_v_l2[pid >> 2u][pid & 3u] = v_med2_out;
+        }
+        barrier();
+#else
         if (tid < 128u) {
 #if USE_L12_SMEM
             prior_l2 = s_prior_l2[p2_idx];
@@ -371,9 +577,68 @@ void main() {
         }
 
         if (tid < 16u) {
-            s_v_l2[tid >> 2u][tid & 3u] = s_flow[tid][8].xy;
+            int lx2m = int(tid & 3u), ly2m = int(tid >> 2u);
+            vec4 cur = s_flow[tid][8];
+            s_v_l2[ly2m][lx2m] = cur.xy;
+            bool tex_ok = (cur.z > 0.042) && (l2_texture_grad(lx2m, ly2m, p2_base + ivec2(lx2m, ly2m), l2_size) > 0.035);
+            s_flow[tid][8].w = tex_ok ? 1.0 : 0.0;
+            if (tex_ok) s_need_l3 = 1u;
         }
         barrier();
+
+        if (s_need_l3 != 0u) {
+            if (tid < 32u) {
+                uint p3_idx = tid >> 3u;
+                uint l3_lane = tid & 7u;
+                int lx3 = int(p3_idx & 1u);
+                int ly3 = int(p3_idx >> 1u);
+                ivec2 p3 = p3_base + ivec2(lx3, ly3);
+                vec2 uv3 = (vec2(clamp(p3, ivec2(0), l3_size - 1)) + 0.5) * inv_l3;
+                vec2 prior_l3 = texture(u_PrevFlowTex, uv3).xy * 0.125;
+                vec2 cand3 = vec2(0.0);
+                if      (l3_lane == 1u) cand3 = round(prior_l3);
+                else if (l3_lane == 2u) cand3 = vec2( 2.0,  0.0);
+                else if (l3_lane == 3u) cand3 = vec2(-2.0,  0.0);
+                else if (l3_lane == 4u) cand3 = vec2( 0.0,  2.0);
+                else if (l3_lane == 5u) cand3 = vec2( 0.0, -2.0);
+                else if (l3_lane == 6u) cand3 = vec2( 2.0,  2.0);
+                else if (l3_lane == 7u) cand3 = vec2(-2.0, -2.0);
+                float cost3 = patch_cost_5tap_l3(p3, p3 + ivec2(cand3), l3_size) + l3_reg(cand3, prior_l3);
+                s_flow[p3_idx][l3_lane] = vec4(cand3, cost3, 0.0);
+            }
+            barrier();
+            if (tid < 4u) {
+                vec4 best = s_flow[tid][0];
+                for (int k = 1; k < 8; ++k) {
+                    vec4 c = s_flow[tid][k];
+                    if (c.z < best.z) best = c;
+                }
+                s_v_l3[tid >> 1u][tid & 1u] = best.xy;
+            }
+            barrier();
+            if (tid < 128u) {
+                vec4 cur = s_flow[p2_idx][8];
+                if (cur.w > 0.5) {
+                    vec2 seed = s_v_l3[ly2_t >> 1][lx2_t >> 1] * 2.0;
+                    vec2 r_v = seed + nb_l3[l2_lane];
+                    float r_c = patch_cost_13tap_l2(lx2_t, ly2_t, p2, p2 + ivec2(r_v), l2_size) + l2_reg(r_v, prior_l2);
+                    s_flow[p2_idx][l2_lane] = vec4(r_v, r_c, 0.0);
+                } else {
+                    s_flow[p2_idx][l2_lane] = vec4(cur.xy, 1e9, 0.0);
+                }
+            }
+            barrier();
+            if (tid < 16u) {
+                vec4 cur = s_flow[tid][8];
+                vec4 best = cur;
+                for (int k = 0; k < 8; ++k) {
+                    vec4 c = s_flow[tid][k];
+                    if (c.z + 0.006 < best.z) best = c;
+                }
+                s_v_l2[tid >> 2u][tid & 3u] = best.xy;
+            }
+            barrier();
+        }
 
         if (tid < 32u) {
             uint pid = tid >> 1u;
@@ -405,9 +670,11 @@ void main() {
             s_v_l2[tid >> 2u][tid & 3u] = (f0.w > 0.5 && f1.z <= f0.z + 0.008) ? f1.xy : f0.xy;
         }
         barrier();
+#endif
 
-        uint p1_idx = tid >> 2u;
-        uint l1_lane = tid & 3u;
+        // [L1] 協作 5-Tap 精修 (64 pixels x 4 lanes = 256 threads)
+        uint p1_idx = sg_tid >> 2u;
+        uint l1_lane = sg_tid & 3u;
         int lx1 = int(p1_idx & 7u);
         int ly1 = int(p1_idx >> 3u);
         ivec2 p1 = p1_base + ivec2(lx1, ly1);
@@ -439,6 +706,33 @@ void main() {
             float costB = patch_cost_5tap_l1(lx1, ly1, p1, p1 + ivec2(cB), l1_size) + l1_reg(cB, prior_l1);
             if (costB < best_l1_cost) { best_l1_cost = costB; best_l1 = cB; }
         }
+
+#if defined(USE_SHUFFLE)
+        reduce_min4(best_l1, best_l1_cost);
+        bool l1_active = (best_l1_cost > 0.006);
+        for (int pass = 0; pass < 2; ++pass) {
+            if (l1_active) {
+                vec2 d0 = best_l1 + nb8[l1_lane * 2u];
+                vec2 d1 = best_l1 + nb8[l1_lane * 2u + 1u];
+                float c0 = patch_cost_5tap_l1(lx1, ly1, p1, p1 + ivec2(d0), l1_size) + l1_reg(d0, prior_l1);
+                float c1 = patch_cost_5tap_l1(lx1, ly1, p1, p1 + ivec2(d1), l1_size) + l1_reg(d1, prior_l1);
+                vec2 cand_v = (c1 < c0) ? d1 : d0;
+                float cand_c = min(c0, c1);
+                reduce_min4(cand_v, cand_c);
+                if (cand_c < best_l1_cost) {
+                    best_l1 = cand_v;
+                    best_l1_cost = cand_c;
+                    l1_active = (best_l1_cost > 0.006);
+                } else {
+                    l1_active = false;
+                }
+            }
+        }
+        if (l1_lane == 0u) {
+            s_v_l1[ly1][lx1] = best_l1;
+        }
+        barrier();
+#else
         uint l1_row = p1_idx >> 2u;
         uint l1_col = (p1_idx & 3u) * 4u + l1_lane;
         s_flow[l1_row][l1_col] = vec4(best_l1, best_l1_cost, 0.0);
@@ -486,7 +780,9 @@ void main() {
             }
             barrier();
         }
+#endif
 
+        // [L0] 逐像素鄰域選邊 + 平坦區早退阻尼 LK + 1-Tap 光度守衛
         int px1 = lx >> 1, py1 = ly >> 1;
         vec2 c0 = s_v_l1[py1][px1] * 2.0;
         vec2 best_v = c0;
@@ -538,48 +834,55 @@ void main() {
         best_cost = max(best_cost - 0.00012 * length(best_v), 0.0);
 
         vec2 sub = vec2(0.0);
-        const vec3 ch_w = vec3(1.0, 0.65, 0.65);
-        vec3 lab_r = load_lab_curr(ly + 1, lx + 2);
-        vec3 lab_l = load_lab_curr(ly + 1, lx);
-        vec3 lab_d = load_lab_curr(ly + 2, lx + 1);
-        vec3 lab_u = load_lab_curr(ly,     lx + 1);
-        float a00 = 1e-4, a01 = 0.0, a11 = 1e-4, det = 0.0;
-        int lk_iters = (QUALITY_TIER == 1u) ? 2 : 1;
-        for (int iter = 0; iter < lk_iters; ++iter) {
-            vec2 qp = vec2(gid) + best_v + sub;
-            vec3 it_c = fetch_prev_lab_hw(qp, inv_flow) - lab_c;
-            vec3 it_r = fetch_prev_lab_hw(qp + vec2( 1.0,  0.0), inv_flow) - lab_r;
-            vec3 it_l = fetch_prev_lab_hw(qp + vec2(-1.0,  0.0), inv_flow) - lab_l;
-            vec3 it_d = fetch_prev_lab_hw(qp + vec2( 0.0,  1.0), inv_flow) - lab_d;
-            vec3 it_u = fetch_prev_lab_hw(qp + vec2( 0.0, -1.0), inv_flow) - lab_u;
-            float b0 = 0.0, b1 = 0.0;
-            for (int dy = -1; dy <= 1; ++dy) {
-                int cy = ly + 1 + dy;
-                int cym = max(cy - 1, 0), cyp = min(cy + 1, 17);
-                for (int dx = -1; dx <= 1; ++dx) {
-                    int cx = lx + 1 + dx;
-                    int cxm = max(cx - 1, 0), cxp = min(cx + 1, 17);
-                    vec3 dcol = load_lab_curr(cy, cx) - lab_c;
-                    float edge_w = (dx == 0 && dy == 0) ? 1.0 : exp2(-dot(dcol, dcol) * 45.0);
-                    vec3 gx = 0.5 * (load_lab_curr(cy, cxp) - load_lab_curr(cy, cxm));
-                    vec3 gy = 0.5 * (load_lab_curr(cyp, cx) - load_lab_curr(cym, cx));
-                    vec3 it_x = (dx < 0) ? it_l : ((dx > 0) ? it_r : it_c);
-                    vec3 it_y = (dy < 0) ? it_u : ((dy > 0) ? it_d : it_c);
-                    vec3 it = (dx == 0) ? it_y : ((dy == 0) ? it_x : 0.5 * (it_x + it_y));
-                    if (iter == 0) {
-                        a00 += edge_w * dot(gx * gx, ch_w);
-                        a01 += edge_w * dot(gx * gy, ch_w);
-                        a11 += edge_w * dot(gy * gy, ch_w);
+        if (grad_c > 0.003) {
+            const vec3 ch_w = vec3(1.0, 0.65, 0.65);
+            float a00 = 1e-4, a01 = 0.0, a11 = 1e-4, det = 0.0;
+            vec3 it_c0 = vec3(0.0);
+            int lk_iters = (QUALITY_TIER == 1u) ? 2 : 1;
+            for (int iter = 0; iter < lk_iters; ++iter) {
+                vec2 qp = vec2(gid) + best_v + sub;
+                vec3 it_c = fetch_prev_lab_hw(qp, inv_flow) - lab_c;
+                if (iter == 0) it_c0 = it_c;
+                vec3 it_r = fetch_prev_lab_hw(qp + vec2( 1.0,  0.0), inv_flow) - lab_r;
+                vec3 it_l = fetch_prev_lab_hw(qp + vec2(-1.0,  0.0), inv_flow) - lab_l;
+                vec3 it_d = fetch_prev_lab_hw(qp + vec2( 0.0,  1.0), inv_flow) - lab_d;
+                vec3 it_u = fetch_prev_lab_hw(qp + vec2( 0.0, -1.0), inv_flow) - lab_u;
+                float b0 = 0.0, b1 = 0.0;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    int cy = ly + 1 + dy;
+                    int cym = max(cy - 1, 0), cyp = min(cy + 1, 17);
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        int cx = lx + 1 + dx;
+                        int cxm = max(cx - 1, 0), cxp = min(cx + 1, 17);
+                        vec3 dcol = load_lab_curr(cy, cx) - lab_c;
+                        float edge_w = (dx == 0 && dy == 0) ? 1.0 : exp2(-dot(dcol, dcol) * 45.0);
+                        vec3 gx = 0.5 * (load_lab_curr(cy, cxp) - load_lab_curr(cy, cxm));
+                        vec3 gy = 0.5 * (load_lab_curr(cyp, cx) - load_lab_curr(cym, cx));
+                        vec3 it_x = (dx < 0) ? it_l : ((dx > 0) ? it_r : it_c);
+                        vec3 it_y = (dy < 0) ? it_u : ((dy > 0) ? it_d : it_c);
+                        vec3 it = (dx == 0) ? it_y : ((dy == 0) ? it_x : 0.5 * (it_x + it_y));
+                        if (iter == 0) {
+                            a00 += edge_w * dot(gx * gx, ch_w);
+                            a01 += edge_w * dot(gx * gy, ch_w);
+                            a11 += edge_w * dot(gy * gy, ch_w);
+                        }
+                        b0  -= edge_w * dot(gx * it, ch_w);
+                        b1  -= edge_w * dot(gy * it, ch_w);
                     }
-                    b0  -= edge_w * dot(gx * it, ch_w);
-                    b1  -= edge_w * dot(gy * it, ch_w);
+                }
+                if (iter == 0) det = a00 * a11 - a01 * a01;
+                if (det <= 1e-5) break;
+                vec2 delta = clamp(vec2(a11 * b0 - a01 * b1, a00 * b1 - a01 * b0) / det, vec2(-0.55), vec2(0.55));
+                sub = clamp(sub + delta, vec2(-0.75), vec2(0.75));
+                if (dot(delta, delta) <= 4e-4) break;
+            }
+            if (dot(sub, sub) > 0.0025) {
+                float e_int = dot(it_c0 * it_c0, ch_w);
+                vec3 d_sub = fetch_prev_lab_hw(vec2(gid) + best_v + sub, inv_flow) - lab_c;
+                if (dot(d_sub * d_sub, ch_w) > e_int + 0.00025) {
+                    sub *= 0.5;
                 }
             }
-            if (iter == 0) det = a00 * a11 - a01 * a01;
-            if (det <= 1e-5) break;
-            vec2 delta = clamp(vec2(a11 * b0 - a01 * b1, a00 * b1 - a01 * b0) / det, vec2(-0.55), vec2(0.55));
-            sub = clamp(sub + delta, vec2(-0.85), vec2(0.85));
-            if (dot(delta, delta) <= 4e-4) break;
         }
 
         v_bwd = best_v + sub;
@@ -594,8 +897,6 @@ void main() {
     float fb_conf = exp2(-length(v_bwd - warped_prev_flow) * 0.3607);
     float combined_conf = match_conf * mix(0.45, 1.0, fb_conf);
 
-    float grad_c = abs(load_lab_curr(ly + 1, lx + 2).x - load_lab_curr(ly + 1, lx).x)
-                 + abs(load_lab_curr(ly + 2, lx + 1).x - load_lab_curr(ly, lx + 1).x);
     float diff_L0 = abs(L_curr - L_prev0);
     float warp_diff_L0 = abs(L_curr - L_prev_w);
     float prev_hud = texture(u_PrevHudTex, uv).r;
@@ -643,25 +944,25 @@ void main() {
     vec2 v_med = median3x3_vec2(n0.xy, n1.xy, n2.xy, n3.xy, n4.xy, n5.xy, n6.xy, n7.xy, n8.xy);
 
     vec3 dc0 = lab_c - load_lab_curr(ym + 1, xm + 1);
-    vec3 dc1 = lab_c - load_lab_curr(ym + 1, lx + 1);
+    vec3 dc1 = lab_c - lab_u;
     vec3 dc2 = lab_c - load_lab_curr(ym + 1, xp + 1);
-    vec3 dc3 = lab_c - load_lab_curr(ly + 1, xm + 1);
-    vec3 dc5 = lab_c - load_lab_curr(ly + 1, xp + 1);
+    vec3 dc3 = lab_c - lab_l;
+    vec3 dc5 = lab_c - lab_r;
     vec3 dc6 = lab_c - load_lab_curr(yp + 1, xm + 1);
-    vec3 dc7 = lab_c - load_lab_curr(yp + 1, lx + 1);
+    vec3 dc7 = lab_c - lab_d;
     vec3 dc8 = lab_c - load_lab_curr(yp + 1, xp + 1);
 
     float d1_2 = dot(dc1, dc1), d3_2 = dot(dc3, dc3), d5_2 = dot(dc5, dc5), d7_2 = dot(dc7, dc7);
 
-    float w0 = exp2(-dot(dc0, dc0) * 120.0 - length(n0.xy - v_med) * 0.45) * clamp(1.0 - abs(hud_conf - n0.w) * 1.5, 0.0, 1.0) * s_conf[ym][xm];
-    float w1 = exp2(-d1_2 * 120.0 - length(n1.xy - v_med) * 0.45) * clamp(1.0 - abs(hud_conf - n1.w) * 1.5, 0.0, 1.0) * s_conf[ym][lx];
-    float w2 = exp2(-dot(dc2, dc2) * 120.0 - length(n2.xy - v_med) * 0.45) * clamp(1.0 - abs(hud_conf - n2.w) * 1.5, 0.0, 1.0) * s_conf[ym][xp];
-    float w3 = exp2(-d3_2 * 120.0 - length(n3.xy - v_med) * 0.45) * clamp(1.0 - abs(hud_conf - n3.w) * 1.5, 0.0, 1.0) * s_conf[ly][xm];
+    float w0 = exp2(-dot(dc0, dc0) * 120.0 - length(n0.xy - v_med) * 0.30) * clamp(1.0 - abs(hud_conf - n0.w) * 1.5, 0.0, 1.0) * s_conf[ym][xm];
+    float w1 = exp2(-d1_2 * 120.0 - length(n1.xy - v_med) * 0.30) * clamp(1.0 - abs(hud_conf - n1.w) * 1.5, 0.0, 1.0) * s_conf[ym][lx];
+    float w2 = exp2(-dot(dc2, dc2) * 120.0 - length(n2.xy - v_med) * 0.30) * clamp(1.0 - abs(hud_conf - n2.w) * 1.5, 0.0, 1.0) * s_conf[ym][xp];
+    float w3 = exp2(-d3_2 * 120.0 - length(n3.xy - v_med) * 0.30) * clamp(1.0 - abs(hud_conf - n3.w) * 1.5, 0.0, 1.0) * s_conf[ly][xm];
     float w4 = 1.6 * grad_rel;
-    float w5 = exp2(-d5_2 * 120.0 - length(n5.xy - v_med) * 0.45) * clamp(1.0 - abs(hud_conf - n5.w) * 1.5, 0.0, 1.0) * s_conf[ly][xp];
-    float w6 = exp2(-dot(dc6, dc6) * 120.0 - length(n6.xy - v_med) * 0.45) * clamp(1.0 - abs(hud_conf - n6.w) * 1.5, 0.0, 1.0) * s_conf[yp][xm];
-    float w7 = exp2(-d7_2 * 120.0 - length(n7.xy - v_med) * 0.45) * clamp(1.0 - abs(hud_conf - n7.w) * 1.5, 0.0, 1.0) * s_conf[yp][lx];
-    float w8 = exp2(-dot(dc8, dc8) * 120.0 - length(n8.xy - v_med) * 0.45) * clamp(1.0 - abs(hud_conf - n8.w) * 1.5, 0.0, 1.0) * s_conf[yp][xp];
+    float w5 = exp2(-d5_2 * 120.0 - length(n5.xy - v_med) * 0.30) * clamp(1.0 - abs(hud_conf - n5.w) * 1.5, 0.0, 1.0) * s_conf[ly][xp];
+    float w6 = exp2(-dot(dc6, dc6) * 120.0 - length(n6.xy - v_med) * 0.30) * clamp(1.0 - abs(hud_conf - n6.w) * 1.5, 0.0, 1.0) * s_conf[yp][xm];
+    float w7 = exp2(-d7_2 * 120.0 - length(n7.xy - v_med) * 0.30) * clamp(1.0 - abs(hud_conf - n7.w) * 1.5, 0.0, 1.0) * s_conf[yp][lx];
+    float w8 = exp2(-dot(dc8, dc8) * 120.0 - length(n8.xy - v_med) * 0.30) * clamp(1.0 - abs(hud_conf - n8.w) * 1.5, 0.0, 1.0) * s_conf[yp][xp];
 
     vec2 v_bilat = n0.xy * w0 + n1.xy * w1 + n2.xy * w2 + n3.xy * w3 + v_med * w4
                  + n5.xy * w5 + n6.xy * w6 + n7.xy * w7 + n8.xy * w8;
@@ -673,10 +974,10 @@ void main() {
     barrier();
 
     vec4 cL = s_flow[ly][xm], cR = s_flow[ly][xp], cU = s_flow[ym][lx], cD = s_flow[yp][lx];
-    float wcL = exp2(-d3_2 * 125.0) * clamp(1.0 - abs(hud_conf - cL.w) * 1.5, 0.0, 1.0);
-    float wcR = exp2(-d5_2 * 125.0) * clamp(1.0 - abs(hud_conf - cR.w) * 1.5, 0.0, 1.0);
-    float wcU = exp2(-d1_2 * 125.0) * clamp(1.0 - abs(hud_conf - cU.w) * 1.5, 0.0, 1.0);
-    float wcD = exp2(-d7_2 * 125.0) * clamp(1.0 - abs(hud_conf - cD.w) * 1.5, 0.0, 1.0);
+    float wcL = exp2(-d3_2 * 125.0 - length(cL.xy - v_pass1) * 0.18) * clamp(1.0 - abs(hud_conf - cL.w) * 1.5, 0.0, 1.0);
+    float wcR = exp2(-d5_2 * 125.0 - length(cR.xy - v_pass1) * 0.18) * clamp(1.0 - abs(hud_conf - cR.w) * 1.5, 0.0, 1.0);
+    float wcU = exp2(-d1_2 * 125.0 - length(cU.xy - v_pass1) * 0.18) * clamp(1.0 - abs(hud_conf - cU.w) * 1.5, 0.0, 1.0);
+    float wcD = exp2(-d7_2 * 125.0 - length(cD.xy - v_pass1) * 0.18) * clamp(1.0 - abs(hud_conf - cD.w) * 1.5, 0.0, 1.0);
 
     vec2 v_final = (hud_conf >= hud_thresh)
                  ? vec2(0.0)

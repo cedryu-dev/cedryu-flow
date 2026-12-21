@@ -16,7 +16,7 @@ layout(std430, push_constant) uniform CedryuPC {
     uint  frame_index;         // 40..44
     uint  osd_telemetry_a;     // 44..48
     uint  osd_telemetry_b;     // 48..52
-    uint  reserved_nes0;       // 52..56
+    uint  reserved_nes0;       // 52..56 (low 8b = QoS gear: 0/3=Quality, 2=Balanced, 1=Rescue)
     uint  reserved_nes1;       // 56..60
     uint  reserved_nes2;       // 60..64
 } pc;
@@ -40,6 +40,7 @@ uint pc_dup_streak()    { return pc.frame_meta & 0xFFu; }
 uint pc_color_profile() { return (pc.frame_meta >> 8u) & 0xFu; }
 uint pc_motion_mode()   { return (pc.frame_meta >> 12u) & 0xFu; }
 uint pc_flags()         { return (pc.frame_meta >> 16u) & 0xFFFFu; }
+uint pc_qos_gear()      { uint g = pc.reserved_nes0 & 0xFFu; return (g == 0u) ? 3u : g; }
 
 const uint MODE_INTERPOLATE = 0u;
 const uint MODE_EXTRAPOLATE = 1u;

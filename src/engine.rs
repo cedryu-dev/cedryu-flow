@@ -38,6 +38,7 @@ struct Stage2Spec {
 struct Stage3Spec {
     upscale_mode: u32,
     enable_osd: u32,
+    pass_mode: u32,
 }
 
 struct ImageResource {
@@ -86,8 +87,17 @@ pub struct CedryuEngine {
     pipe_layout: vk::PipelineLayout,
     pipe_stage1: vk::Pipeline,
     pipe_stage2: vk::Pipeline,
+    pipe_stage3_pass_native: vk::Pipeline,
+    pipe_stage3_pass_upscale: vk::Pipeline,
     pipe_stage3_native: vk::Pipeline,
     pipe_stage3_upscale: vk::Pipeline,
+    pipe_stage3_extrap_native: vk::Pipeline,
+    pipe_stage3_extrap_upscale: vk::Pipeline,
+
+    query_pool: Option<vk::QueryPool>,
+    query_written: [bool; RING_SIZE],
+    gpu_ema_ms: f32,
+    qos_gear: u32,
 
     res: Option<FrameResources>,
     curr_slot: usize,
@@ -151,27 +161,27 @@ impl CedryuEngine {
             vk::MemoryPropertyFlags::DEVICE_LOCAL,
         )?;
 
-        // 19 綁定槽 (0..=18)，新增 17/18 為零額外顯存 UNORM 硬體雙線性別名視圖
-        let binding_types: [(u32, vk::DescriptorType); 19] = [
-            (0, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),  // u_CurrSrc
-            (1, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),  // u_PrevSrc
-            (2, vk::DescriptorType::STORAGE_BUFFER),          // GlobalStatsSSBO
-            (3, vk::DescriptorType::STORAGE_IMAGE),           // u_CurrFeatL0
-            (4, vk::DescriptorType::STORAGE_IMAGE),           // u_CurrFeatL1
-            (5, vk::DescriptorType::STORAGE_IMAGE),           // u_CurrFeatL2
-            (6, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),  // u_CurrFeatTex (UINT)
-            (7, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),  // u_PrevFeatTex (UINT)
-            (8, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),  // u_PrevFlowTex
-            (9, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),  // u_OfaFlowTex
-            (10, vk::DescriptorType::COMBINED_IMAGE_SAMPLER), // u_OfaCostTex
-            (11, vk::DescriptorType::STORAGE_IMAGE),          // u_RefinedFlowOut
-            (12, vk::DescriptorType::COMBINED_IMAGE_SAMPLER), // u_RefinedFlowTex
-            (13, vk::DescriptorType::STORAGE_IMAGE),          // u_HudMaskOut
-            (14, vk::DescriptorType::COMBINED_IMAGE_SAMPLER), // u_PrevHudTex
-            (15, vk::DescriptorType::COMBINED_IMAGE_SAMPLER), // u_CurrHudTex
-            (16, vk::DescriptorType::STORAGE_IMAGE),          // u_DstImage
-            (17, vk::DescriptorType::COMBINED_IMAGE_SAMPLER), // u_PrevFeatUnormTex (UNORM)
-            (18, vk::DescriptorType::COMBINED_IMAGE_SAMPLER), // u_CurrFeatUnormTex (UNORM)
+        let binding_types: [(u32, vk::DescriptorType); 20] = [
+            (0, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
+            (1, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
+            (2, vk::DescriptorType::STORAGE_BUFFER),
+            (3, vk::DescriptorType::STORAGE_IMAGE),
+            (4, vk::DescriptorType::STORAGE_IMAGE),
+            (5, vk::DescriptorType::STORAGE_IMAGE),
+            (6, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
+            (7, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
+            (8, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
+            (9, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
+            (10, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
+            (11, vk::DescriptorType::STORAGE_IMAGE),
+            (12, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
+            (13, vk::DescriptorType::STORAGE_IMAGE),
+            (14, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
+            (15, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
+            (16, vk::DescriptorType::STORAGE_IMAGE),
+            (17, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
+            (18, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
+            (19, vk::DescriptorType::STORAGE_IMAGE),
         ];
 
         let dsl_bindings: Vec<vk::DescriptorSetLayoutBinding> = binding_types
@@ -200,7 +210,7 @@ impl CedryuEngine {
                 .descriptor_count(12 * RING_SIZE as u32),
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_IMAGE)
-                .descriptor_count(6 * RING_SIZE as u32),
+                .descriptor_count(7 * RING_SIZE as u32),
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_BUFFER)
                 .descriptor_count(RING_SIZE as u32),
@@ -250,7 +260,7 @@ impl CedryuEngine {
                 .map_err(|e| format!("create_pipeline_layout: {e:?}"))?
         };
 
-        let spv = load_embedded_spirv(caps.profile, caps.subgroup_arith);
+        let spv = load_embedded_spirv(&caps);
         let pipe_stage1 = create_compute_pipeline(&device, pipe_layout, spv.stage1, None)?;
 
         let s2_spec = Stage2Spec {
@@ -271,25 +281,44 @@ impl CedryuEngine {
         let s3_entries = [
             vk::SpecializationMapEntry::default().constant_id(0).offset(0).size(4),
             vk::SpecializationMapEntry::default().constant_id(1).offset(4).size(4),
+            vk::SpecializationMapEntry::default().constant_id(2).offset(8).size(4),
         ];
-        let s3_native = Stage3Spec { upscale_mode: 0, enable_osd: 1 };
-        let pipe_stage3_native = create_compute_pipeline(
-            &device,
-            pipe_layout,
-            spv.stage3,
-            Some((&s3_entries, bytemuck::bytes_of(&s3_native))),
-        )?;
-
-        let s3_upscale = Stage3Spec {
-            upscale_mode: caps.upscale_mode,
-            enable_osd: 1,
+        let mk_s3 = |upscale_mode: u32, pass_mode: u32| -> Result<vk::Pipeline, String> {
+            let spec = Stage3Spec { upscale_mode, enable_osd: 1, pass_mode };
+            create_compute_pipeline(
+                &device,
+                pipe_layout,
+                spv.stage3,
+                Some((&s3_entries, bytemuck::bytes_of(&spec))),
+            )
         };
-        let pipe_stage3_upscale = create_compute_pipeline(
-            &device,
-            pipe_layout,
-            spv.stage3,
-            Some((&s3_entries, bytemuck::bytes_of(&s3_upscale))),
-        )?;
+        let pipe_stage3_pass_native    = mk_s3(0, 1)?;
+        let pipe_stage3_pass_upscale   = mk_s3(caps.upscale_mode, 1)?;
+        let pipe_stage3_native         = mk_s3(0, 0)?;
+        let pipe_stage3_upscale        = mk_s3(caps.upscale_mode, 0)?;
+        let pipe_stage3_extrap_native  = mk_s3(0, 2)?;
+        let pipe_stage3_extrap_upscale = mk_s3(caps.upscale_mode, 2)?;
+
+        let qf_props = unsafe { instance.get_physical_device_queue_family_properties(host.physical_device) };
+        let ts_supported = caps.timestamp_period > 0.0
+            && qf_props
+                .get(host.compute_queue_family as usize)
+                .map(|p| p.timestamp_valid_bits > 0)
+                .unwrap_or(false);
+        let query_pool = if ts_supported {
+            unsafe {
+                device
+                    .create_query_pool(
+                        &vk::QueryPoolCreateInfo::default()
+                            .query_type(vk::QueryType::TIMESTAMP)
+                            .query_count((RING_SIZE * 2) as u32),
+                        None,
+                    )
+                    .ok()
+            }
+        } else {
+            None
+        };
 
         let res = if host.max_width > 0 && host.max_height > 0 {
             Some(allocate_frame_resources(
@@ -321,8 +350,16 @@ impl CedryuEngine {
             pipe_layout,
             pipe_stage1,
             pipe_stage2,
+            pipe_stage3_pass_native,
+            pipe_stage3_pass_upscale,
             pipe_stage3_native,
             pipe_stage3_upscale,
+            pipe_stage3_extrap_native,
+            pipe_stage3_extrap_upscale,
+            query_pool,
+            query_written: [false; RING_SIZE],
+            gpu_ema_ms: 3.0,
+            qos_gear: 3,
             res,
             curr_slot: 0,
             frame_index: 0,
@@ -361,6 +398,7 @@ impl CedryuEngine {
                     self.res = Some(new_res);
                     self.frame_index = 0;
                     self.curr_slot = 0;
+                    self.query_written = [false; RING_SIZE];
                 }
                 Err(_) => return vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
             }
@@ -382,6 +420,31 @@ impl CedryuEngine {
         self.last_dispatch_tp = now;
         let est_fps_x10 = ((1000.0 / self.ema_out_ms.max(0.5)) * 10.0).clamp(0.0, 9990.0) as u32;
 
+        let slot = self.ring_idx;
+        self.ring_idx = (self.ring_idx + 1) % RING_SIZE;
+
+        if let Some(qp) = self.query_pool {
+            if self.query_written[slot] {
+                let mut ts = [0u64; 2];
+                let ok = unsafe {
+                    self.device
+                        .get_query_pool_results(qp, (slot * 2) as u32, &mut ts, vk::QueryResultFlags::TYPE_64)
+                        .is_ok()
+                };
+                if ok && ts[1] > ts[0] {
+                    let gpu_ms = ((ts[1] - ts[0]) as f64 * self.caps.timestamp_period as f64 * 1e-6) as f32;
+                    if gpu_ms > 0.05 && gpu_ms < 100.0 {
+                        self.gpu_ema_ms = self.gpu_ema_ms * 0.85 + gpu_ms * 0.15;
+                    }
+                }
+            }
+        }
+        self.qos_gear = if desc.mode == 2 {
+            if self.gpu_ema_ms > 10.5 { 1 } else if self.gpu_ema_ms > 6.5 { 2 } else { 3 }
+        } else {
+            3
+        };
+
         let is_new_frame = desc.is_new_frame != 0;
         if is_new_frame && self.frame_index > 0 {
             self.curr_slot = 1 - self.curr_slot;
@@ -389,9 +452,7 @@ impl CedryuEngine {
         let curr = self.curr_slot;
         let prev = 1 - curr;
 
-        let dset = self.desc_sets[self.ring_idx];
-        self.ring_idx = (self.ring_idx + 1) % RING_SIZE;
-
+        let dset = self.desc_sets[slot];
         let prev_src_view = if self.frame_index == 0 {
             desc.src_view
         } else {
@@ -438,7 +499,7 @@ impl CedryuEngine {
             frame_index: self.frame_index,
             osd_telemetry_a: (est_fps_x10 & 0xFFFF) | (((self.ema_out_ms * 1000.0) as u32 & 0xFFFF) << 16),
             osd_telemetry_b: (self.caps.profile as u32 & 0xF) | ((desc.mode & 0xF) << 4),
-            reserved_nes: [0; 3],
+            reserved_nes: [self.qos_gear, 0, 0],
         };
 
         let flow_gx = div_ceil(res.flow_w, 16);
@@ -447,6 +508,11 @@ impl CedryuEngine {
         let dst_gy = div_ceil(desc.dst_height, 8);
 
         unsafe {
+            if let Some(qp) = self.query_pool {
+                self.device.cmd_reset_query_pool(cmd, qp, (slot * 2) as u32, 2);
+                self.device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, qp, (slot * 2) as u32);
+            }
+
             self.device.cmd_bind_descriptor_sets(
                 cmd,
                 vk::PipelineBindPoint::COMPUTE,
@@ -473,7 +539,7 @@ impl CedryuEngine {
                     .dst_access_mask(vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE)];
                 let img_b0 = [img_barrier(
                     res.feat[curr].image,
-                    3,
+                    4,
                     vk::PipelineStageFlags2::COMPUTE_SHADER,
                     vk::AccessFlags2::SHADER_SAMPLED_READ,
                     vk::PipelineStageFlags2::COMPUTE_SHADER,
@@ -488,7 +554,6 @@ impl CedryuEngine {
                         .image_memory_barriers(&img_b0),
                 );
 
-                // [Pass 1] SPD 單趟 3 層金字塔 + Subgroup 8K 歸約
                 self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.pipe_stage1);
                 self.device.cmd_dispatch(cmd, flow_gx, flow_gy, 1);
 
@@ -500,7 +565,7 @@ impl CedryuEngine {
                 let img_b1 = [
                     img_barrier(
                         res.feat[curr].image,
-                        3,
+                        4,
                         vk::PipelineStageFlags2::COMPUTE_SHADER,
                         vk::AccessFlags2::SHADER_STORAGE_WRITE,
                         vk::PipelineStageFlags2::COMPUTE_SHADER,
@@ -536,7 +601,6 @@ impl CedryuEngine {
                         .image_memory_barriers(&img_b1),
                 );
 
-                // [Pass 2] 協作 16->64->256 金字塔 + UNORM 硬體雙線性 LK + LDS 同色擴散 + HUD 鎖定
                 self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.pipe_stage2);
                 self.device.cmd_dispatch(cmd, flow_gx, flow_gy, 1);
 
@@ -575,9 +639,23 @@ impl CedryuEngine {
                 );
             }
 
-            // [Pass 3] 零分支特化合成
             let use_upscale = desc.dst_width != desc.src_width || desc.dst_height != desc.src_height;
-            let pipe3 = if use_upscale { self.pipe_stage3_upscale } else { self.pipe_stage3_native };
+            let has_debug = (desc.flags & (2 | 4)) != 0;
+            let fast_passthrough = !has_debug
+                && ((desc.mode != 1 && effective_alpha >= 0.995)
+                    || (desc.mode == 1 && effective_alpha <= 0.005));
+            let fast_extrap = !has_debug
+                && (desc.mode == 1 || (desc.mode == 2 && self.qos_gear == 1));
+
+            let pipe3 = if fast_passthrough {
+                if use_upscale { self.pipe_stage3_pass_upscale } else { self.pipe_stage3_pass_native }
+            } else if fast_extrap {
+                if use_upscale { self.pipe_stage3_extrap_upscale } else { self.pipe_stage3_extrap_native }
+            } else if use_upscale {
+                self.pipe_stage3_upscale
+            } else {
+                self.pipe_stage3_native
+            };
             self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipe3);
             self.device.cmd_dispatch(cmd, dst_gx, dst_gy, 1);
 
@@ -665,6 +743,16 @@ impl CedryuEngine {
 
                 self.frame_index = self.frame_index.wrapping_add(1);
             }
+
+            if let Some(qp) = self.query_pool {
+                self.device.cmd_write_timestamp(
+                    cmd,
+                    vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                    qp,
+                    (slot * 2 + 1) as u32,
+                );
+                self.query_written[slot] = true;
+            }
         }
 
         vk::Result::SUCCESS
@@ -678,10 +766,17 @@ impl Drop for CedryuEngine {
             if let Some(res) = self.res.take() {
                 destroy_frame_resources(&self.device, res);
             }
+            if let Some(qp) = self.query_pool.take() {
+                self.device.destroy_query_pool(qp, None);
+            }
             self.device.destroy_pipeline(self.pipe_stage1, None);
             self.device.destroy_pipeline(self.pipe_stage2, None);
+            self.device.destroy_pipeline(self.pipe_stage3_pass_native, None);
+            self.device.destroy_pipeline(self.pipe_stage3_pass_upscale, None);
             self.device.destroy_pipeline(self.pipe_stage3_native, None);
             self.device.destroy_pipeline(self.pipe_stage3_upscale, None);
+            self.device.destroy_pipeline(self.pipe_stage3_extrap_native, None);
+            self.device.destroy_pipeline(self.pipe_stage3_extrap_upscale, None);
             self.device.destroy_pipeline_layout(self.pipe_layout, None);
             self.device.destroy_descriptor_pool(self.desc_pool, None);
             self.device.destroy_descriptor_set_layout(self.desc_layout, None);
@@ -909,7 +1004,6 @@ fn allocate_frame_resources(
     src_w: u32,
     src_h: u32,
 ) -> Result<FrameResources, String> {
-    // 16 像素對齊確保 L0(16x16) -> L1(8x8) -> L2(4x4) 協作區塊零邊界裁切
     let flow_w = (((src_w as f32 * caps.flow_scale).round() as u32).max(16) + 15) & !15;
     let flow_h = (((src_h as f32 * caps.flow_scale).round() as u32).max(16) + 15) & !15;
 
@@ -917,8 +1011,8 @@ fn allocate_frame_resources(
         | vk::ImageUsageFlags::SAMPLED
         | vk::ImageUsageFlags::TRANSFER_DST;
 
-    let feat0 = create_image_resource(instance, pdev, device, flow_w, flow_h, 3, vk::Format::R8G8B8A8_UINT, usage_rw, true)?;
-    let feat1 = create_image_resource(instance, pdev, device, flow_w, flow_h, 3, vk::Format::R8G8B8A8_UINT, usage_rw, true)?;
+    let feat0 = create_image_resource(instance, pdev, device, flow_w, flow_h, 4, vk::Format::R8G8B8A8_UINT, usage_rw, true)?;
+    let feat1 = create_image_resource(instance, pdev, device, flow_w, flow_h, 4, vk::Format::R8G8B8A8_UINT, usage_rw, true)?;
 
     let flow0 = create_image_resource(instance, pdev, device, flow_w, flow_h, 1, vk::Format::R16G16B16A16_SFLOAT, usage_rw, false)?;
     let flow1 = create_image_resource(instance, pdev, device, flow_w, flow_h, 1, vk::Format::R16G16B16A16_SFLOAT, usage_rw, false)?;
@@ -1098,6 +1192,7 @@ fn update_descriptor_set(
     let b16 = [vk::DescriptorImageInfo::default().image_view(dst_view).image_layout(vk::ImageLayout::GENERAL)];
     let b17 = [vk::DescriptorImageInfo::default().sampler(linear_sampler).image_view(res.feat[prev].unorm_view.unwrap()).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
     let b18 = [vk::DescriptorImageInfo::default().sampler(linear_sampler).image_view(res.feat[curr].unorm_view.unwrap()).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+    let b19 = [vk::DescriptorImageInfo::default().image_view(res.feat[curr].mip_views[3]).image_layout(vk::ImageLayout::GENERAL)];
 
     let writes = [
         vk::WriteDescriptorSet::default().dst_set(dset).dst_binding(0).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&b0),
@@ -1119,6 +1214,7 @@ fn update_descriptor_set(
         vk::WriteDescriptorSet::default().dst_set(dset).dst_binding(16).descriptor_type(vk::DescriptorType::STORAGE_IMAGE).image_info(&b16),
         vk::WriteDescriptorSet::default().dst_set(dset).dst_binding(17).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&b17),
         vk::WriteDescriptorSet::default().dst_set(dset).dst_binding(18).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&b18),
+        vk::WriteDescriptorSet::default().dst_set(dset).dst_binding(19).descriptor_type(vk::DescriptorType::STORAGE_IMAGE).image_info(&b19),
     ];
 
     unsafe { device.update_descriptor_sets(&writes, &[]); }

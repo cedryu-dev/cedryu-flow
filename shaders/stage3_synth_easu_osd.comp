@@ -9,6 +9,7 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(constant_id = 0) const uint UPSCALE_MODE = 0u;
 layout(constant_id = 1) const uint ENABLE_OSD   = 1u;
+layout(constant_id = 2) const uint PASS_MODE    = 0u; // 0=Full/Interp, 1=Fast Passthrough, 2=Fast Extrap
 
 layout(set = 0, binding = 0)  uniform sampler2D u_CurrSrc;
 layout(set = 0, binding = 1)  uniform sampler2D u_PrevSrc;
@@ -43,6 +44,7 @@ vec3 overlay_mini_osd(ivec2 gid, vec3 col) {
     uint prof = pc.osd_telemetry_b & 0xFu;
     vec3 accent = (prof == 1u) ? vec3(0.95, 0.35, 0.25) :
                   (prof == 2u) ? vec3(0.46, 0.85, 0.22) :
+                  (prof == 4u) ? vec3(0.18, 0.56, 0.98) :
                                  vec3(0.22, 0.74, 0.97);
     vec3 bg = mix(col, vec3(0.05, 0.06, 0.08), 0.78);
     if (p.x < 4) return accent;
@@ -69,10 +71,8 @@ vec3 overlay_mini_osd(ivec2 gid, vec3 col) {
 void main() {
     ivec2 dst_size  = unpack_u16x2(pc.dst_size_packed);
     ivec2 src_size  = unpack_u16x2(pc.src_size_packed);
-    ivec2 flow_size = unpack_u16x2(pc.flow_size_packed);
     vec2 inv_dst  = 1.0 / vec2(max(dst_size, ivec2(1)));
     vec2 inv_src  = 1.0 / vec2(max(src_size, ivec2(1)));
-    vec2 inv_flow = 1.0 / vec2(max(flow_size, ivec2(1)));
 
     ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
     int lx = int(gl_LocalInvocationID.x);
@@ -81,109 +81,146 @@ void main() {
     vec2 uv = (vec2(clamp(gid, ivec2(0), dst_size - 1)) + 0.5) * inv_dst;
 
     vec2 sharp_hud = unpackHalf2x16(pc.sharp_hud_f16);
-    vec2 cut_div   = unpackHalf2x16(pc.cut_div_f16);
     float sharpness = sharp_hud.x, hud_thresh = sharp_hud.y;
-    float cut_thresh = cut_div.x,  div_limit  = cut_div.y;
-
-    float mean_diff = float(g_accum_diff) / max(float(g_wg_count), 1.0);
-    bool is_scene_cut = (mean_diff > cut_thresh);
-    bool is_dup_stop  = (mean_diff < 0.6 && pc_dup_streak() > 2u);
-
-    uint flags = pc_flags(), mode = pc_motion_mode();
-    bool is_keyframe_pass = is_scene_cut || is_dup_stop ||
-                            (mode == MODE_INTERPOLATE && pc.alpha >= 0.995) ||
-                            (mode == MODE_EXTRAPOLATE && pc.alpha <= 0.005);
-
-    float hud = 0.0;
-    if (sharpness > 0.01 || !is_keyframe_pass || (flags & FLAG_DEBUG_HUD) != 0u) {
-        hud = texture(u_CurrHudTex, uv).r;
-    }
+    uint flags = pc_flags();
 
     vec3 out_rgb = vec3(0.0);
+    float hud = 0.0;
+    float occ_suppress = 0.0;
 
-    if ((flags & FLAG_DEBUG_FLOW) != 0u) {
-        vec4 fd = texture(u_RefinedFlowTex, uv);
-        out_rgb = vec3(clamp(fd.x * 0.025 + 0.5, 0.0, 1.0), clamp(fd.y * 0.025 + 0.5, 0.0, 1.0), clamp(fd.z, 0.0, 1.0));
-    } else if ((flags & FLAG_DEBUG_HUD) != 0u) {
-        vec3 raw = texture(u_CurrSrc, uv).rgb;
-        out_rgb = mix(raw, vec3(1.0, 0.15, 0.25), step(hud_thresh, hud) * 0.65);
-    } else if (is_keyframe_pass || hud >= hud_thresh) {
+    if (PASS_MODE == 1u) {
+        if (sharpness > 0.01) {
+            hud = texture(u_CurrHudTex, uv).r;
+        }
         out_rgb = sample_keyframe(u_CurrSrc, uv, vec2(src_size), inv_src);
-    } else if (mode == MODE_EXTRAPOLATE) {
-        vec4 flow_data = texture(u_RefinedFlowTex, uv);
-        vec2 flow_uv = flow_data.xy * inv_flow;
-        float conf = flow_data.z, div = flow_data.w;
-        vec2 in_vel = unpackHalf2x16(pc.input_vel_f16) * inv_flow;
-        float beta = 0.25 * unpackHalf2x16(pc.conf_smooth_f16).x * (1.0 - hud);
-        vec2 v_ext = mix(flow_uv, in_vel, beta);
-        float alpha_eff = pc.alpha * exp2(-0.6492 * max(0.0, div - div_limit)) * mix(0.30, 1.0, conf);
-        vec2 uv_ext = uv + v_ext * alpha_eff;
-        vec2 edge_dist = min(uv_ext, 1.0 - uv_ext);
-        float border_w = smoothstep(0.0, 0.03, min(edge_dist.x, edge_dist.y));
-        vec3 raw_curr = sample_interp(u_CurrSrc, uv, vec2(src_size), inv_src);
-        out_rgb = mix(raw_curr, sample_interp(u_CurrSrc, uv_ext, vec2(src_size), inv_src), border_w);
+    } else if (PASS_MODE == 2u) {
+        ivec2 flow_size = unpack_u16x2(pc.flow_size_packed);
+        vec2 inv_flow = 1.0 / vec2(max(flow_size, ivec2(1)));
+        vec2 cut_div = unpackHalf2x16(pc.cut_div_f16);
+        float cut_thresh = cut_div.x, div_limit = cut_div.y;
+        float mean_diff = float(g_accum_diff) / max(float(g_wg_count), 1.0);
+        bool is_key = (mean_diff > cut_thresh) || (mean_diff < 0.6 && pc_dup_streak() > 2u) || (pc.alpha <= 0.005);
+        hud = texture(u_CurrHudTex, uv).r;
+        if (is_key || hud >= hud_thresh) {
+            out_rgb = sample_keyframe(u_CurrSrc, uv, vec2(src_size), inv_src);
+        } else {
+            vec4 flow_data = texture(u_RefinedFlowTex, uv);
+            vec2 flow_uv = flow_data.xy * inv_flow;
+            float conf = flow_data.z, div = flow_data.w;
+            vec2 in_vel = unpackHalf2x16(pc.input_vel_f16) * inv_flow;
+            float beta = 0.25 * unpackHalf2x16(pc.conf_smooth_f16).x * (1.0 - hud);
+            vec2 v_ext = mix(flow_uv, in_vel, beta);
+            float alpha_eff = pc.alpha * exp2(-0.6492 * max(0.0, div - div_limit)) * mix(0.30, 1.0, conf);
+            vec2 uv_ext = uv + v_ext * alpha_eff;
+            vec2 edge_dist = min(uv_ext, 1.0 - uv_ext);
+            float border_w = smoothstep(0.0, 0.03, min(edge_dist.x, edge_dist.y));
+            vec3 raw_curr = sample_interp(u_CurrSrc, uv, vec2(src_size), inv_src);
+            out_rgb = mix(raw_curr, sample_interp(u_CurrSrc, uv_ext, vec2(src_size), inv_src), border_w);
+        }
     } else {
-        float a = clamp(pc.alpha, 0.0, 1.0);
+        ivec2 flow_size = unpack_u16x2(pc.flow_size_packed);
+        vec2 inv_flow = 1.0 / vec2(max(flow_size, ivec2(1)));
+        vec2 cut_div = unpackHalf2x16(pc.cut_div_f16);
+        float cut_thresh = cut_div.x, div_limit = cut_div.y;
 
-        // 全解析度 textureGather 光流選邊 + 兩階早退 err_c 搜尋
-        vec2 fcoord = uv * vec2(flow_size) - 0.5;
-        vec2 ff = clamp(fcoord - floor(fcoord), 0.0, 1.0);
-        vec4 gx = textureGather(u_RefinedFlowTex, uv, 0);
-        vec4 gy = textureGather(u_RefinedFlowTex, uv, 1);
-        vec4 gz = textureGather(u_RefinedFlowTex, uv, 2);
+        float mean_diff = float(g_accum_diff) / max(float(g_wg_count), 1.0);
+        bool is_scene_cut = (mean_diff > cut_thresh);
+        bool is_dup_stop  = (mean_diff < 0.6 && pc_dup_streak() > 2u);
 
-        vec4 fd00 = vec4(gx.w, gy.w, gz.w, 0.0);
-        vec4 fd10 = vec4(gx.z, gy.z, gz.z, 0.0);
-        vec4 fd01 = vec4(gx.x, gy.x, gz.x, 0.0);
-        vec4 fd11 = vec4(gx.y, gy.y, gz.y, 0.0);
+        uint mode = pc_motion_mode();
+        bool is_keyframe_pass = is_scene_cut || is_dup_stop ||
+                                (mode == MODE_INTERPOLATE && pc.alpha >= 0.995) ||
+                                (mode == MODE_EXTRAPOLATE && pc.alpha <= 0.005);
 
-        vec4 flow_data = mix(mix(fd00, fd10, ff.x), mix(fd01, fd11, ff.x), ff.y);
-        float sx = max(max(gx.x, gx.y), max(gx.z, gx.w)) - min(min(gx.x, gx.y), min(gx.z, gx.w));
-        float sy = max(max(gy.x, gy.y), max(gy.z, gy.w)) - min(min(gy.x, gy.y), min(gy.z, gy.w));
-        float max_spread = max(sx, sy);
-
-        if (max_spread > 0.65) {
-            vec4 cands[4] = vec4[4](fd00, fd10, fd01, fd11);
-            float bil_w[4] = float[4](
-                (1.0 - ff.x) * (1.0 - ff.y),
-                ff.x * (1.0 - ff.y),
-                (1.0 - ff.x) * ff.y,
-                ff.x * ff.y
-            );
-            float best_score = -1e9;
-            for (int k = 0; k < 4; ++k) {
-                vec2 fv = cands[k].xy * inv_flow;
-                vec3 sp = texture(u_PrevSrc, clamp(uv + fv * a, 0.0, 1.0)).rgb;
-                vec3 sc = texture(u_CurrSrc, clamp(uv - fv * (1.0 - a), 0.0, 1.0)).rgb;
-                vec3 diff = sp - sc;
-                float photo_err = dot(diff, diff);
-                float score = -photo_err * 28.0 + log2(max(bil_w[k], 1e-3)) * 0.15 + cands[k].z * 0.25;
-                if (score > best_score) {
-                    best_score = score;
-                    flow_data = cands[k];
-                }
-            }
+        if (sharpness > 0.01 || !is_keyframe_pass || (flags & FLAG_DEBUG_HUD) != 0u) {
+            hud = texture(u_CurrHudTex, uv).r;
         }
 
-        vec2 flow_px = flow_data.xy;
-        vec2 flow_uv = flow_px * inv_flow;
-        vec2 uv_prev = uv + flow_uv * a;
-        vec2 uv_curr = uv - flow_uv * (1.0 - a);
-        bool in_p = all(greaterThanEqual(uv_prev, vec2(0.0))) && all(lessThanEqual(uv_prev, vec2(1.0)));
-        bool in_c = all(greaterThanEqual(uv_curr, vec2(0.0))) && all(lessThanEqual(uv_curr, vec2(1.0)));
-        vec3 c_prev = (in_p && in_c) ? texture(u_PrevSrc, uv_prev).rgb : vec3(0.0);
-        vec3 c_curr = (in_p && in_c) ? texture(u_CurrSrc, uv_curr).rgb : vec3(0.0);
-        vec3 dc = c_prev - c_curr;
-        float col_diff2 = dot(dc, dc);
+        if ((flags & FLAG_DEBUG_FLOW) != 0u) {
+            vec4 fd = texture(u_RefinedFlowTex, uv);
+            out_rgb = vec3(clamp(fd.x * 0.025 + 0.5, 0.0, 1.0), clamp(fd.y * 0.025 + 0.5, 0.0, 1.0), clamp(fd.z, 0.0, 1.0));
+        } else if ((flags & FLAG_DEBUG_HUD) != 0u) {
+            vec3 raw = texture(u_CurrSrc, uv).rgb;
+            out_rgb = mix(raw, vec3(1.0, 0.15, 0.25), step(hud_thresh, hud) * 0.65);
+        } else if (is_keyframe_pass || hud >= hud_thresh) {
+            out_rgb = sample_keyframe(u_CurrSrc, uv, vec2(src_size), inv_src);
+        } else if (mode == MODE_EXTRAPOLATE) {
+            vec4 flow_data = texture(u_RefinedFlowTex, uv);
+            vec2 flow_uv = flow_data.xy * inv_flow;
+            float conf = flow_data.z, div = flow_data.w;
+            vec2 in_vel = unpackHalf2x16(pc.input_vel_f16) * inv_flow;
+            float beta = 0.25 * unpackHalf2x16(pc.conf_smooth_f16).x * (1.0 - hud);
+            vec2 v_ext = mix(flow_uv, in_vel, beta);
+            float alpha_eff = pc.alpha * exp2(-0.6492 * max(0.0, div - div_limit)) * mix(0.30, 1.0, conf);
+            vec2 uv_ext = uv + v_ext * alpha_eff;
+            vec2 edge_dist = min(uv_ext, 1.0 - uv_ext);
+            float border_w = smoothstep(0.0, 0.03, min(edge_dist.x, edge_dist.y));
+            vec3 raw_curr = sample_interp(u_CurrSrc, uv, vec2(src_size), inv_src);
+            out_rgb = mix(raw_curr, sample_interp(u_CurrSrc, uv_ext, vec2(src_size), inv_src), border_w);
+        } else {
+            float a = clamp(pc.alpha, 0.0, 1.0);
+            uint qos_gear = pc_qos_gear();
 
-        if (in_p && in_c && (col_diff2 > 0.0036 || max_spread > 0.55 || flow_data.z < 0.68)) {
-            vec4 fc_self = texture(u_RefinedFlowTex, uv_curr);
-            float err_c_self = length(fc_self.xy - flow_px);
-            if (col_diff2 > 0.0036 || err_c_self > 3.2) {
-                float best_cost = col_diff2 + 0.0075 * min(err_c_self, 16.0) + 0.015 * (1.0 - flow_data.z);
-                float best_err2 = col_diff2;
-                vec4 best_fd = flow_data;
-                bool found = false;
+            vec2 fcoord = uv * vec2(flow_size) - 0.5;
+            vec2 ff = clamp(fcoord - floor(fcoord), 0.0, 1.0);
+            vec4 gx = textureGather(u_RefinedFlowTex, uv, 0);
+            vec4 gy = textureGather(u_RefinedFlowTex, uv, 1);
+            vec4 gz = textureGather(u_RefinedFlowTex, uv, 2);
+
+            vec4 fd00 = vec4(gx.w, gy.w, gz.w, 0.0);
+            vec4 fd10 = vec4(gx.z, gy.z, gz.z, 0.0);
+            vec4 fd01 = vec4(gx.x, gy.x, gz.x, 0.0);
+            vec4 fd11 = vec4(gx.y, gy.y, gz.y, 0.0);
+
+            vec4 flow_data = mix(mix(fd00, fd10, ff.x), mix(fd01, fd11, ff.x), ff.y);
+            float sx = max(max(gx.x, gx.y), max(gx.z, gx.w)) - min(min(gx.x, gx.y), min(gx.z, gx.w));
+            float sy = max(max(gy.x, gy.y), max(gy.z, gy.w)) - min(min(gy.x, gy.y), min(gy.z, gy.w));
+            float max_spread = max(sx, sy);
+
+            if (max_spread > 0.65) {
+                vec4 cands[4] = vec4[4](fd00, fd10, fd01, fd11);
+                float bil_w[4] = float[4](
+                    (1.0 - ff.x) * (1.0 - ff.y),
+                    ff.x * (1.0 - ff.y),
+                    (1.0 - ff.x) * ff.y,
+                    ff.x * ff.y
+                );
+                float best_score = -1e9;
+                for (int k = 0; k < 4; ++k) {
+                    vec2 fv = cands[k].xy * inv_flow;
+                    vec3 sp = texture(u_PrevSrc, clamp(uv + fv * a, 0.0, 1.0)).rgb;
+                    vec3 sc = texture(u_CurrSrc, clamp(uv - fv * (1.0 - a), 0.0, 1.0)).rgb;
+                    vec3 diff = sp - sc;
+                    float photo_err = dot(diff, diff);
+                    float score = -photo_err * 28.0 + log2(max(bil_w[k], 1e-3)) * 0.15 + cands[k].z * 0.25;
+                    if (score > best_score) {
+                        best_score = score;
+                        flow_data = cands[k];
+                    }
+                }
+            }
+
+            vec2 flow_px = flow_data.xy;
+            vec2 flow_uv = flow_px * inv_flow;
+            vec2 uv_prev = uv + flow_uv * a;
+            vec2 uv_curr = uv - flow_uv * (1.0 - a);
+            bool in_p = all(greaterThanEqual(uv_prev, vec2(0.0))) && all(lessThanEqual(uv_prev, vec2(1.0)));
+            bool in_c = all(greaterThanEqual(uv_curr, vec2(0.0))) && all(lessThanEqual(uv_curr, vec2(1.0)));
+            vec3 c_prev = (in_p && in_c) ? texture(u_PrevSrc, uv_prev).rgb : vec3(0.0);
+            vec3 c_curr = (in_p && in_c) ? texture(u_CurrSrc, uv_curr).rgb : vec3(0.0);
+            vec3 dc = c_prev - c_curr;
+            float col_diff2 = dot(dc, dc);
+
+            if (in_p && in_c && (col_diff2 > 0.0036 || max_spread > 0.55 || flow_data.z < 0.68)) {
+                vec4 fc_self = texture(u_RefinedFlowTex, uv_curr);
+                float err_c_self = length(fc_self.xy - flow_px);
+                if (col_diff2 > 0.0036 || err_c_self > 3.2) {
+                    float best_cost = col_diff2 + 0.0075 * min(err_c_self, 16.0) + 0.015 * (1.0 - flow_data.z);
+                    float best_err2 = col_diff2;
+                    vec4 best_fd = flow_data;
+                    vec3 best_p = c_prev;
+                    vec3 best_c = c_curr;
+                    bool found = false;
 #define TRY_CAND(CD_VAL) { \
     vec4 cd = (CD_VAL); \
     vec2 dv = cd.xy - flow_px; \
@@ -193,7 +230,9 @@ void main() {
         vec2 c_uv = uv - fv * (1.0 - a); \
         if (all(greaterThanEqual(p_uv, vec2(0.0))) && all(lessThanEqual(p_uv, vec2(1.0))) && \
             all(greaterThanEqual(c_uv, vec2(0.0))) && all(lessThanEqual(c_uv, vec2(1.0)))) { \
-            vec3 d = texture(u_PrevSrc, p_uv).rgb - texture(u_CurrSrc, c_uv).rgb; \
+            vec3 p_col = texture(u_PrevSrc, p_uv).rgb; \
+            vec3 c_col = texture(u_CurrSrc, c_uv).rgb; \
+            vec3 d = p_col - c_col; \
             float e2 = dot(d, d); \
             float bc = e2 + 0.015 * (1.0 - cd.z); \
             if (bc < best_cost) { \
@@ -203,94 +242,112 @@ void main() {
                     best_cost = cost; \
                     best_err2 = e2; \
                     best_fd = cd; \
+                    best_p = p_col; \
+                    best_c = c_col; \
                     found = true; \
                 } \
             } \
         } \
     } \
 }
-                vec4 cL = texture(u_RefinedFlowTex, clamp(uv + vec2(-5.0,  0.0) * inv_flow, vec2(0.0), vec2(1.0)));
-                vec4 cR = texture(u_RefinedFlowTex, clamp(uv + vec2( 5.0,  0.0) * inv_flow, vec2(0.0), vec2(1.0)));
-                vec4 cU = texture(u_RefinedFlowTex, clamp(uv + vec2( 0.0, -5.0) * inv_flow, vec2(0.0), vec2(1.0)));
-                vec4 cD = texture(u_RefinedFlowTex, clamp(uv + vec2( 0.0,  5.0) * inv_flow, vec2(0.0), vec2(1.0)));
-                TRY_CAND(fc_self)
-                TRY_CAND(cL)
-                TRY_CAND(cR)
-                TRY_CAND(cU)
-                TRY_CAND(cD)
-                if (best_err2 > 0.0049 || best_cost > 0.042) {
-                    vec4 cL2 = texture(u_RefinedFlowTex, clamp(uv + vec2(-10.0,   0.0) * inv_flow, vec2(0.0), vec2(1.0)));
-                    vec4 cR2 = texture(u_RefinedFlowTex, clamp(uv + vec2( 10.0,   0.0) * inv_flow, vec2(0.0), vec2(1.0)));
-                    vec4 cU2 = texture(u_RefinedFlowTex, clamp(uv + vec2(  0.0, -10.0) * inv_flow, vec2(0.0), vec2(1.0)));
-                    vec4 cD2 = texture(u_RefinedFlowTex, clamp(uv + vec2(  0.0,  10.0) * inv_flow, vec2(0.0), vec2(1.0)));
-                    TRY_CAND(cL2)
-                    TRY_CAND(cR2)
-                    TRY_CAND(cU2)
-                    TRY_CAND(cD2)
-                }
-#undef TRY_CAND
-                if (found) {
-                    flow_data = best_fd;
-                    flow_px = best_fd.xy;
-                    flow_uv = flow_px * inv_flow;
-                    uv_prev = uv + flow_uv * a;
-                    uv_curr = uv - flow_uv * (1.0 - a);
-                    if (UPSCALE_MODE == 0u) {
-                        c_prev = texture(u_PrevSrc, uv_prev).rgb;
-                        c_curr = texture(u_CurrSrc, uv_curr).rgb;
+                    float r1 = clamp(float(flow_size.x) * (5.0 / 512.0), 4.0, 8.0);
+                    vec4 cL = texture(u_RefinedFlowTex, clamp(uv + vec2(-r1, 0.0) * inv_flow, vec2(0.0), vec2(1.0)));
+                    vec4 cR = texture(u_RefinedFlowTex, clamp(uv + vec2( r1, 0.0) * inv_flow, vec2(0.0), vec2(1.0)));
+                    vec4 cU = texture(u_RefinedFlowTex, clamp(uv + vec2(0.0, -r1) * inv_flow, vec2(0.0), vec2(1.0)));
+                    vec4 cD = texture(u_RefinedFlowTex, clamp(uv + vec2(0.0,  r1) * inv_flow, vec2(0.0), vec2(1.0)));
+                    TRY_CAND(fc_self)
+                    TRY_CAND(cL)
+                    TRY_CAND(cR)
+                    TRY_CAND(cU)
+                    TRY_CAND(cD)
+                    if (best_err2 > 0.0036) {
+                        vec4 fp_self = texture(u_RefinedFlowTex, uv_prev);
+                        TRY_CAND(fp_self)
                     }
-                    col_diff2 = best_err2;
+                    if (qos_gear >= 3u && (best_err2 > 0.0049 || best_cost > 0.042)) {
+                        float r2 = r1 * 2.0;
+                        vec4 cL2 = texture(u_RefinedFlowTex, clamp(uv + vec2(-r2, 0.0) * inv_flow, vec2(0.0), vec2(1.0)));
+                        vec4 cR2 = texture(u_RefinedFlowTex, clamp(uv + vec2( r2, 0.0) * inv_flow, vec2(0.0), vec2(1.0)));
+                        vec4 cU2 = texture(u_RefinedFlowTex, clamp(uv + vec2(0.0, -r2) * inv_flow, vec2(0.0), vec2(1.0)));
+                        vec4 cD2 = texture(u_RefinedFlowTex, clamp(uv + vec2(0.0,  r2) * inv_flow, vec2(0.0), vec2(1.0)));
+                        TRY_CAND(cL2)
+                        TRY_CAND(cR2)
+                        TRY_CAND(cU2)
+                        TRY_CAND(cD2)
+                    }
+#undef TRY_CAND
+                    if (found) {
+                        flow_data = best_fd;
+                        flow_px = best_fd.xy;
+                        flow_uv = flow_px * inv_flow;
+                        uv_prev = uv + flow_uv * a;
+                        uv_curr = uv - flow_uv * (1.0 - a);
+                        c_prev = best_p;
+                        c_curr = best_c;
+                        col_diff2 = best_err2;
+                    }
                 }
             }
-        }
 
-        if (!in_p) {
-            out_rgb = sample_interp(u_CurrSrc, uv_curr, vec2(src_size), inv_src);
-        } else if (!in_c) {
-            out_rgb = sample_interp(u_PrevSrc, uv_prev, vec2(src_size), inv_src);
-        } else {
-            if (UPSCALE_MODE >= 1u) {
-                c_prev = sample_catmull_rom_5tap(u_PrevSrc, uv_prev, vec2(src_size), inv_src);
-                c_curr = sample_catmull_rom_5tap(u_CurrSrc, uv_curr, vec2(src_size), inv_src);
-            }
-            if (col_diff2 < 0.0049) {
-            out_rgb = mix(c_prev, c_curr, a);
-        } else {
-            vec4 fp = texture(u_RefinedFlowTex, uv_prev);
-            vec4 fc = texture(u_RefinedFlowTex, uv_curr);
+            if (!in_p) {
+                out_rgb = sample_interp(u_CurrSrc, uv_curr, vec2(src_size), inv_src);
+            } else if (!in_c) {
+                out_rgb = sample_interp(u_PrevSrc, uv_prev, vec2(src_size), inv_src);
+            } else {
+                float blend_w = a;
+                if (col_diff2 >= 0.0049) {
+                    vec4 fp = texture(u_RefinedFlowTex, uv_prev);
+                    vec4 fc = texture(u_RefinedFlowTex, uv_curr);
 
-            float traj_prev = exp2(-(length(fp.xy - flow_px) * 0.7935 + fp.w * 0.5049)) * mix(0.20, 1.0, fp.z);
-            float traj_curr = exp2(-(length(fc.xy - flow_px) * 0.7935 + fc.w * 0.5049)) * mix(0.20, 1.0, fc.z);
+                    float traj_prev = exp2(-(length(fp.xy - flow_px) * 0.7935 + fp.w * 0.5049)) * mix(0.20, 1.0, fp.z);
+                    float traj_curr = exp2(-(length(fc.xy - flow_px) * 0.7935 + fc.w * 0.5049)) * mix(0.20, 1.0, fc.z);
 
-            float occ_mask = smoothstep(0.09, 0.25, sqrt(col_diff2));
-            float score_diff = (traj_curr - traj_prev) + (a - 0.5) * 0.15 - 0.02;
-            float hard_pick = smoothstep(-0.05, 0.05, score_diff);
+                    float geom_occ = max(smoothstep(0.02, 0.14, abs(traj_curr - traj_prev)), smoothstep(0.25, 0.70, max(fp.w, fc.w)));
+                    float occ_mask = smoothstep(0.088, 0.245, sqrt(col_diff2)) * mix(0.45, 1.0, geom_occ);
+                    float score_diff = (traj_curr - traj_prev) + (a - 0.5) * 0.15 - 0.02;
+                    float hard_pick = smoothstep(-0.045, 0.045, score_diff);
 
-            float w_prev = (1.0 - a) * max(traj_prev, 1e-4);
-            float w_curr = a         * max(traj_curr, 1e-4);
-            float soft_w = (w_prev + w_curr > 1e-5) ? (w_curr / (w_prev + w_curr)) : a;
+                    float w_prev = (1.0 - a) * max(traj_prev, 1e-4);
+                    float w_curr = a         * max(traj_curr, 1e-4);
+                    float soft_w = (w_prev + w_curr > 1e-5) ? (w_curr / (w_prev + w_curr)) : a;
 
-            out_rgb = mix(c_prev, c_curr, mix(soft_w, hard_pick, occ_mask));
+                    blend_w = mix(soft_w, hard_pick, occ_mask);
+                    occ_suppress = occ_mask;
+                }
+
+                if (blend_w < 0.015) {
+                    out_rgb = (UPSCALE_MODE >= 1u)
+                            ? sample_catmull_rom_5tap(u_PrevSrc, uv_prev, vec2(src_size), inv_src)
+                            : c_prev;
+                } else if (blend_w > 0.985) {
+                    out_rgb = (UPSCALE_MODE >= 1u)
+                            ? sample_catmull_rom_5tap(u_CurrSrc, uv_curr, vec2(src_size), inv_src)
+                            : c_curr;
+                } else {
+                    if (UPSCALE_MODE >= 1u) {
+                        c_prev = sample_catmull_rom_5tap(u_PrevSrc, uv_prev, vec2(src_size), inv_src);
+                        c_curr = sample_catmull_rom_5tap(u_CurrSrc, uv_curr, vec2(src_size), inv_src);
+                    }
+                    out_rgb = mix(c_prev, c_curr, blend_w);
+                }
             }
         }
     }
 
-    float eff_sharp = (sharpness > 0.01 && UPSCALE_MODE == 1u && pc.alpha > 0.005 && pc.alpha < 0.995)
-                    ? clamp(sharpness + 0.12, 0.0, 1.0)
-                    : sharpness;
-
-    if (eff_sharp > 0.01 && (flags & (FLAG_DEBUG_FLOW | FLAG_DEBUG_HUD)) == 0u) {
+    if (sharpness > 0.01 && (flags & (FLAG_DEBUG_FLOW | FLAG_DEBUG_HUD)) == 0u) {
         s_rgb[ly][lx] = out_rgb;
         barrier();
 
-        if (hud < hud_thresh) {
+        float mode_scale = (UPSCALE_MODE >= 1u) ? 1.0 : 0.65;
+        float eff_sharp = sharpness * mode_scale * (1.0 - occ_suppress * 0.75);
+        if (eff_sharp > 0.01 && hud < hud_thresh) {
             vec3 c = s_rgb[ly][lx];
             vec3 n = s_rgb[max(ly - 1, 0)][lx], s = s_rgb[min(ly + 1, 7)][lx];
             vec3 w = s_rgb[ly][max(lx - 1, 0)], e = s_rgb[ly][min(lx + 1, 7)];
             vec3 mn = min(min(min(n, s), min(w, e)), c);
             vec3 mx = max(max(max(n, s), max(w, e)), c);
             vec3 amp = clamp(min(mn, max(vec3(1.0) - mx, vec3(0.0))) / max(mx, vec3(1e-4)), 0.0, 1.0);
-            float weight = sqrt(dot(amp, vec3(0.299, 0.587, 0.114))) * (-1.0 / mix(8.0, 5.0, eff_sharp));
+            float weight = sqrt(dot(amp, vec3(0.299, 0.587, 0.114))) * (-1.0 / mix(10.5, 5.8, eff_sharp));
             out_rgb = clamp((c + (n + s + w + e) * weight) / max(1.0 + 4.0 * weight, 1e-4), mn, mx);
         }
     }

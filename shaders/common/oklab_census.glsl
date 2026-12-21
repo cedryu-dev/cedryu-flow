@@ -55,7 +55,7 @@ uvec4 pack_oklab_census(vec3 lab, uint census8) {
 
 float feat_match_cost(uvec4 a, uvec4 b) {
     vec3 d = abs(vec3(a.rgb) - vec3(b.rgb));
-    float color_dist = (d.x + 0.65 * (d.y + d.z)) * (1.0 / 255.0);
+    float color_dist = dot(d, vec3(0.0039215686, 0.0025490196, 0.0025490196));
     float hamming = float(bitCount((a.w ^ b.w) & 0xFFu));
     return color_dist + 0.012 * hamming;
 }

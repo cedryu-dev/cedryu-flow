@@ -10,10 +10,36 @@ struct Variant {
 }
 
 const VARIANTS: &[Variant] = &[
-    Variant { suffix: "amd",          defines: &["-DPROFILE_AMD=1", "-DUSE_SUBGROUP=1"],       run_spirv_opt: false },
-    Variant { suffix: "nvidia",       defines: &["-DPROFILE_NVIDIA=1", "-DUSE_SUBGROUP=1"],    run_spirv_opt: true  },
-    Variant { suffix: "universal_sg", defines: &["-DPROFILE_UNIVERSAL=1", "-DUSE_SUBGROUP=1"], run_spirv_opt: false },
-    Variant { suffix: "universal",    defines: &["-DPROFILE_UNIVERSAL=1"],                     run_spirv_opt: false },
+    Variant {
+        suffix: "amd_w32",
+        defines: &["-DPROFILE_AMD=1", "-DUSE_SUBGROUP=1", "-DUSE_SHUFFLE=1", "-DUSE_QUAD=1"],
+        run_spirv_opt: false,
+    },
+    Variant {
+        suffix: "amd_w64",
+        defines: &["-DPROFILE_AMD=1", "-DAMD_WAVE64=1", "-DUSE_SUBGROUP=1", "-DUSE_SHUFFLE=1"],
+        run_spirv_opt: false,
+    },
+    Variant {
+        suffix: "nvidia",
+        defines: &["-DPROFILE_NVIDIA=1", "-DUSE_SUBGROUP=1", "-DUSE_SHUFFLE=1"],
+        run_spirv_opt: true,
+    },
+    Variant {
+        suffix: "intel",
+        defines: &["-DPROFILE_INTEL=1", "-DUSE_SUBGROUP=1"],
+        run_spirv_opt: false,
+    },
+    Variant {
+        suffix: "universal_sg",
+        defines: &["-DPROFILE_UNIVERSAL=1", "-DUSE_SUBGROUP=1"],
+        run_spirv_opt: false,
+    },
+    Variant {
+        suffix: "universal",
+        defines: &["-DPROFILE_UNIVERSAL=1"],
+        run_spirv_opt: false,
+    },
 ];
 
 const SHADERS: &[(&str, &str)] = &[
@@ -33,10 +59,21 @@ fn detect_compiler() -> (&'static str, bool) {
 }
 
 fn has_spirv_opt() -> bool {
-    Command::new("spirv-opt").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+    Command::new("spirv-opt")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
 
-fn compile_shader(compiler: &str, is_glslang: bool, use_spirv_opt: bool, src: &Path, out: &Path, defines: &[&str]) {
+fn compile_shader(
+    compiler: &str,
+    is_glslang: bool,
+    use_spirv_opt: bool,
+    src: &Path,
+    out: &Path,
+    defines: &[&str],
+) {
     let mut cmd = Command::new(compiler);
     if is_glslang {
         cmd.args(["-V", "--target-env", "vulkan1.3", "-Ishaders"]);
@@ -86,7 +123,14 @@ fn main() {
         let src = Path::new(rel_path);
         for var in VARIANTS {
             let out_file = out_dir.join(format!("{}_{}.spv", name, var.suffix));
-            compile_shader(compiler, is_glslang, use_spirv_opt && var.run_spirv_opt, src, &out_file, var.defines);
+            compile_shader(
+                compiler,
+                is_glslang,
+                use_spirv_opt && var.run_spirv_opt,
+                src,
+                &out_file,
+                var.defines,
+            );
         }
     }
 }

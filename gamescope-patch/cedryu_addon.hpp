@@ -31,10 +31,10 @@ public:
         CedryuHostInfo info = base_info;
         info.abi_version = CEDRYU_ABI_VERSION;
         info.requested_profile = parse_profile_env();
-        info.flow_scale = parse_float_env("CEDRYU_FLOW_SCALE", 0.50f);
+        info.flow_scale = parse_float_env("CEDRYU_FLOW_SCALE", 0.0f);
 
         m_mode      = parse_mode_env();
-        m_sharpness = parse_float_env("CEDRYU_SHARP", 0.30f);
+        m_sharpness = parse_float_env("CEDRYU_SHARP", 0.15f);
         m_flags     = parse_flags_env();
 
         m_ctx = m_create(&info);
@@ -56,6 +56,7 @@ public:
         const auto now = std::chrono::steady_clock::now();
         const bool is_new = (commit_id != m_last_commit_id);
         float alpha = 0.0f;
+        CedryuMode frame_mode = m_mode;
 
         if (is_new) {
             const float dt_ms = std::chrono::duration<float, std::milli>(now - m_last_new_frame_tp).count();
@@ -69,9 +70,15 @@ public:
             const float elapsed_ms = std::chrono::duration<float, std::milli>(now - m_last_new_frame_tp).count();
             const float denom = (m_ema_frame_ms > 4.0f) ? m_ema_frame_ms : 16.666f;
             const float raw_phase = elapsed_ms / denom;
-            alpha = (m_mode == CEDRYU_MODE_EXTRAPOLATE)
-                        ? (raw_phase > 0.65f ? 0.65f : (raw_phase < 0.0f ? 0.0f : raw_phase))
-                        : (raw_phase > 0.95f ? 0.95f : (raw_phase < 0.05f ? 0.05f : raw_phase));
+            if (m_mode == CEDRYU_MODE_HYBRID_AUTO && raw_phase > 1.35f) {
+                frame_mode = CEDRYU_MODE_EXTRAPOLATE;
+                float ex = raw_phase - 1.0f;
+                alpha = (ex > 0.65f) ? 0.65f : (ex < 0.05f ? 0.05f : ex);
+            } else {
+                alpha = (m_mode == CEDRYU_MODE_EXTRAPOLATE)
+                            ? (raw_phase > 0.65f ? 0.65f : (raw_phase < 0.0f ? 0.0f : raw_phase))
+                            : (raw_phase > 0.95f ? 0.95f : (raw_phase < 0.05f ? 0.05f : raw_phase));
+            }
         }
 
         CedryuDispatchInfo desc{};
@@ -82,7 +89,7 @@ public:
         desc.dst_width = dst_w; desc.dst_height = dst_h;
         desc.alpha = alpha;
         desc.is_new_frame = is_new ? 1u : 0u;
-        desc.mode = m_mode;
+        desc.mode = frame_mode;
         desc.color_profile = color_profile;
         desc.paper_white_nits = paper_white_nits;
         desc.sharpness = m_sharpness;
@@ -106,6 +113,7 @@ private:
         if (!p) return CEDRYU_PROFILE_AUTO;
         if (std::strcmp(p, "amd") == 0) return CEDRYU_PROFILE_AMD;
         if (std::strcmp(p, "nvidia") == 0) return CEDRYU_PROFILE_NVIDIA;
+        if (std::strcmp(p, "intel") == 0) return CEDRYU_PROFILE_INTEL;
         if (std::strcmp(p, "universal") == 0) return CEDRYU_PROFILE_UNIVERSAL;
         return CEDRYU_PROFILE_AUTO;
     }
@@ -140,7 +148,7 @@ private:
     DispatchFn m_dispatch = nullptr;
     DestroyFn m_destroy = nullptr;
     CedryuMode m_mode = CEDRYU_MODE_INTERPOLATE;
-    float m_sharpness = 0.30f;
+    float m_sharpness = 0.15f;
     uint32_t m_flags = CEDRYU_FLAG_NONE;
     uint64_t m_last_commit_id = UINT64_MAX;
     float m_ema_frame_ms = 16.666f;

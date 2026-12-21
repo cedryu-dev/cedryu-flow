@@ -17,6 +17,7 @@ typedef enum CedryuProfile {
     CEDRYU_PROFILE_AMD       = 1,
     CEDRYU_PROFILE_NVIDIA    = 2,
     CEDRYU_PROFILE_UNIVERSAL = 3,
+    CEDRYU_PROFILE_INTEL     = 4,
 } CedryuProfile;
 
 typedef enum CedryuMode {
