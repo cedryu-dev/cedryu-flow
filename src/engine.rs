@@ -59,6 +59,8 @@ struct FrameResources {
     flow_h: u32,
     feat: [ImageResource; 2],
     flow: [ImageResource; 2],
+    mid_flow: ImageResource,
+    bi_flow: ImageResource,
     hud: [ImageResource; 2],
     history_src: [ImageResource; 2],
     dummy_1x1: ImageResource,
@@ -87,6 +89,8 @@ pub struct CedryuEngine {
     pipe_layout: vk::PipelineLayout,
     pipe_stage1: vk::Pipeline,
     pipe_stage2: vk::Pipeline,
+    pipe_stage2b: vk::Pipeline,
+    pipe_stage2c: vk::Pipeline,
     pipe_stage3_pass_native: vk::Pipeline,
     pipe_stage3_pass_upscale: vk::Pipeline,
     pipe_stage3_native: vk::Pipeline,
@@ -161,7 +165,7 @@ impl CedryuEngine {
             vk::MemoryPropertyFlags::DEVICE_LOCAL,
         )?;
 
-        let binding_types: [(u32, vk::DescriptorType); 20] = [
+        let binding_types: [(u32, vk::DescriptorType); 24] = [
             (0, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
             (1, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
             (2, vk::DescriptorType::STORAGE_BUFFER),
@@ -182,6 +186,10 @@ impl CedryuEngine {
             (17, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
             (18, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
             (19, vk::DescriptorType::STORAGE_IMAGE),
+            (20, vk::DescriptorType::STORAGE_IMAGE),
+            (21, vk::DescriptorType::STORAGE_IMAGE),
+            (22, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
+            (23, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
         ];
 
         let dsl_bindings: Vec<vk::DescriptorSetLayoutBinding> = binding_types
@@ -207,10 +215,10 @@ impl CedryuEngine {
         let pool_sizes = [
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                .descriptor_count(12 * RING_SIZE as u32),
+                .descriptor_count(14 * RING_SIZE as u32),
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_IMAGE)
-                .descriptor_count(7 * RING_SIZE as u32),
+                .descriptor_count(9 * RING_SIZE as u32),
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_BUFFER)
                 .descriptor_count(RING_SIZE as u32),
@@ -262,6 +270,8 @@ impl CedryuEngine {
 
         let spv = load_embedded_spirv(&caps);
         let pipe_stage1 = create_compute_pipeline(&device, pipe_layout, spv.stage1, None)?;
+        let pipe_stage2b = create_compute_pipeline(&device, pipe_layout, spv.stage2b, None)?;
+        let pipe_stage2c = create_compute_pipeline(&device, pipe_layout, spv.stage2c, None)?;
 
         let s2_spec = Stage2Spec {
             use_ofa: u32::from(caps.use_ofa_input),
@@ -350,6 +360,8 @@ impl CedryuEngine {
             pipe_layout,
             pipe_stage1,
             pipe_stage2,
+            pipe_stage2b,
+            pipe_stage2c,
             pipe_stage3_pass_native,
             pipe_stage3_pass_upscale,
             pipe_stage3_native,
@@ -637,6 +649,39 @@ impl CedryuEngine {
                         .memory_barriers(&mem_b2)
                         .image_memory_barriers(&img_b2),
                 );
+
+                let bf_b0 = [img_barrier(
+                    res.bi_flow.image,
+                    1,
+                    vk::PipelineStageFlags2::COMPUTE_SHADER,
+                    vk::AccessFlags2::SHADER_SAMPLED_READ,
+                    vk::PipelineStageFlags2::COMPUTE_SHADER,
+                    vk::AccessFlags2::SHADER_STORAGE_WRITE,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    vk::ImageLayout::GENERAL,
+                )];
+                self.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&bf_b0),
+                );
+
+                self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.pipe_stage2b);
+                self.device.cmd_dispatch(cmd, flow_gx, flow_gy, 1);
+
+                let bf_b1 = [img_barrier(
+                    res.bi_flow.image,
+                    1,
+                    vk::PipelineStageFlags2::COMPUTE_SHADER,
+                    vk::AccessFlags2::SHADER_STORAGE_WRITE,
+                    vk::PipelineStageFlags2::COMPUTE_SHADER,
+                    vk::AccessFlags2::SHADER_SAMPLED_READ,
+                    vk::ImageLayout::GENERAL,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                )];
+                self.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&bf_b1),
+                );
             }
 
             let use_upscale = desc.dst_width != desc.src_width || desc.dst_height != desc.src_height;
@@ -656,6 +701,38 @@ impl CedryuEngine {
             } else {
                 self.pipe_stage3_native
             };
+            if !fast_passthrough && !fast_extrap {
+                let mf_b0 = [img_barrier(
+                    res.mid_flow.image,
+                    1,
+                    vk::PipelineStageFlags2::COMPUTE_SHADER,
+                    vk::AccessFlags2::SHADER_SAMPLED_READ,
+                    vk::PipelineStageFlags2::COMPUTE_SHADER,
+                    vk::AccessFlags2::SHADER_STORAGE_WRITE,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    vk::ImageLayout::GENERAL,
+                )];
+                self.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&mf_b0),
+                );
+
+                self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.pipe_stage2c);
+                self.device.cmd_dispatch(cmd, flow_gx, flow_gy, 1);
+
+                let mf_b1 = [img_barrier(
+                    res.mid_flow.image,
+                    1,
+                    vk::PipelineStageFlags2::COMPUTE_SHADER,
+                    vk::AccessFlags2::SHADER_STORAGE_WRITE,
+                    vk::PipelineStageFlags2::COMPUTE_SHADER,
+                    vk::AccessFlags2::SHADER_SAMPLED_READ,
+                    vk::ImageLayout::GENERAL,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                )];
+                self.device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&mf_b1));
+            }
+
             self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipe3);
             self.device.cmd_dispatch(cmd, dst_gx, dst_gy, 1);
 
@@ -771,6 +848,8 @@ impl Drop for CedryuEngine {
             }
             self.device.destroy_pipeline(self.pipe_stage1, None);
             self.device.destroy_pipeline(self.pipe_stage2, None);
+            self.device.destroy_pipeline(self.pipe_stage2b, None);
+            self.device.destroy_pipeline(self.pipe_stage2c, None);
             self.device.destroy_pipeline(self.pipe_stage3_pass_native, None);
             self.device.destroy_pipeline(self.pipe_stage3_pass_upscale, None);
             self.device.destroy_pipeline(self.pipe_stage3_native, None);
@@ -1016,6 +1095,8 @@ fn allocate_frame_resources(
 
     let flow0 = create_image_resource(instance, pdev, device, flow_w, flow_h, 1, vk::Format::R16G16B16A16_SFLOAT, usage_rw, false)?;
     let flow1 = create_image_resource(instance, pdev, device, flow_w, flow_h, 1, vk::Format::R16G16B16A16_SFLOAT, usage_rw, false)?;
+    let mid_flow = create_image_resource(instance, pdev, device, flow_w, flow_h, 1, vk::Format::R16G16B16A16_SFLOAT, usage_rw, false)?;
+    let bi_flow = create_image_resource(instance, pdev, device, flow_w, flow_h, 1, vk::Format::R16G16B16A16_SFLOAT, usage_rw, false)?;
 
     let hud0 = create_image_resource(instance, pdev, device, flow_w, flow_h, 1, vk::Format::R8_UNORM, usage_rw, false)?;
     let hud1 = create_image_resource(instance, pdev, device, flow_w, flow_h, 1, vk::Format::R8_UNORM, usage_rw, false)?;
@@ -1030,7 +1111,7 @@ fn allocate_frame_resources(
     )?;
 
     let total_vram_bytes = feat0.alloc_bytes + feat1.alloc_bytes
-        + flow0.alloc_bytes + flow1.alloc_bytes
+        + flow0.alloc_bytes + flow1.alloc_bytes + mid_flow.alloc_bytes + bi_flow.alloc_bytes
         + hud0.alloc_bytes + hud1.alloc_bytes
         + hist0.alloc_bytes + hist1.alloc_bytes
         + dummy_1x1.alloc_bytes;
@@ -1039,6 +1120,8 @@ fn allocate_frame_resources(
         src_w, src_h, flow_w, flow_h,
         feat: [feat0, feat1],
         flow: [flow0, flow1],
+        mid_flow,
+        bi_flow,
         hud: [hud0, hud1],
         history_src: [hist0, hist1],
         dummy_1x1,
@@ -1050,6 +1133,8 @@ fn allocate_frame_resources(
 fn destroy_frame_resources(device: &ash::Device, res: FrameResources) {
     for r in res.feat { destroy_image_resource(device, r); }
     for r in res.flow { destroy_image_resource(device, r); }
+    destroy_image_resource(device, res.mid_flow);
+    destroy_image_resource(device, res.bi_flow);
     for r in res.hud { destroy_image_resource(device, r); }
     for r in res.history_src { destroy_image_resource(device, r); }
     destroy_image_resource(device, res.dummy_1x1);
@@ -1085,8 +1170,8 @@ fn img_barrier<'a>(
 }
 
 fn init_clear_all_resources(device: &ash::Device, cmd: vk::CommandBuffer, res: &FrameResources) {
-    let all: [&ImageResource; 9] = [
-        &res.feat[0], &res.feat[1], &res.flow[0], &res.flow[1],
+    let all: [&ImageResource; 11] = [
+        &res.feat[0], &res.feat[1], &res.flow[0], &res.flow[1], &res.mid_flow, &res.bi_flow,
         &res.hud[0], &res.hud[1], &res.history_src[0], &res.history_src[1], &res.dummy_1x1,
     ];
     let to_dst: Vec<vk::ImageMemoryBarrier2> = all
@@ -1193,6 +1278,10 @@ fn update_descriptor_set(
     let b17 = [vk::DescriptorImageInfo::default().sampler(linear_sampler).image_view(res.feat[prev].unorm_view.unwrap()).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
     let b18 = [vk::DescriptorImageInfo::default().sampler(linear_sampler).image_view(res.feat[curr].unorm_view.unwrap()).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
     let b19 = [vk::DescriptorImageInfo::default().image_view(res.feat[curr].mip_views[3]).image_layout(vk::ImageLayout::GENERAL)];
+    let b20 = [vk::DescriptorImageInfo::default().image_view(res.bi_flow.full_view).image_layout(vk::ImageLayout::GENERAL)];
+    let b21 = [vk::DescriptorImageInfo::default().image_view(res.mid_flow.full_view).image_layout(vk::ImageLayout::GENERAL)];
+    let b22 = [vk::DescriptorImageInfo::default().sampler(linear_sampler).image_view(res.mid_flow.full_view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+    let b23 = [vk::DescriptorImageInfo::default().sampler(linear_sampler).image_view(res.bi_flow.full_view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
 
     let writes = [
         vk::WriteDescriptorSet::default().dst_set(dset).dst_binding(0).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&b0),
@@ -1215,6 +1304,10 @@ fn update_descriptor_set(
         vk::WriteDescriptorSet::default().dst_set(dset).dst_binding(17).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&b17),
         vk::WriteDescriptorSet::default().dst_set(dset).dst_binding(18).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&b18),
         vk::WriteDescriptorSet::default().dst_set(dset).dst_binding(19).descriptor_type(vk::DescriptorType::STORAGE_IMAGE).image_info(&b19),
+        vk::WriteDescriptorSet::default().dst_set(dset).dst_binding(20).descriptor_type(vk::DescriptorType::STORAGE_IMAGE).image_info(&b20),
+        vk::WriteDescriptorSet::default().dst_set(dset).dst_binding(21).descriptor_type(vk::DescriptorType::STORAGE_IMAGE).image_info(&b21),
+        vk::WriteDescriptorSet::default().dst_set(dset).dst_binding(22).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&b22),
+        vk::WriteDescriptorSet::default().dst_set(dset).dst_binding(23).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&b23),
     ];
 
     unsafe { device.update_descriptor_sets(&writes, &[]); }

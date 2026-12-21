@@ -31,8 +31,16 @@ shared uint  s_diff[256];
 shared uint  s_valid[256];
 #endif
 
+float retinal_dog_gain(float c0, float n0, float n1, float n2, float n3, float n4, float n5, float n6, float n7) {
+    float surr = ((n1 + n3 + n4 + n6) * 2.0 + (n0 + n2 + n5 + n7)) * (1.0 / 12.0);
+    float dog = c0 - surr;
+    return clamp(c0 + 0.42 * dog * inversesqrt(1.0 + dog * dog * 100.0), 0.0, 1.0);
+}
+
 uint compute_census_3x3(float c, float n0, float n1, float n2, float n3, float n4, float n5, float n6, float n7) {
-    float thr = c + 0.005;
+    float mad = (abs(n0 - c) + abs(n1 - c) + abs(n2 - c) + abs(n3 - c) +
+                 abs(n4 - c) + abs(n5 - c) + abs(n6 - c) + abs(n7 - c)) * 0.125;
+    float thr = c + clamp(0.0018 + mad * 0.18, 0.0020, 0.0075);
     uint bits = 0u;
     bits |= (n0 > thr) ? (1u << 0u) : 0u;
     bits |= (n1 > thr) ? (1u << 1u) : 0u;
@@ -86,9 +94,14 @@ void main() {
 
     uint diff_u8 = 0u;
     if (in_bounds) {
-        float c = s_L[ly + 1][lx + 1];
+        float c = retinal_dog_gain(
+            s_L[ly + 1][lx + 1],
+            s_L[ly][lx],     s_L[ly][lx + 1],     s_L[ly][lx + 2],
+            s_L[ly + 1][lx],                      s_L[ly + 1][lx + 2],
+            s_L[ly + 2][lx], s_L[ly + 2][lx + 1], s_L[ly + 2][lx + 2]
+        );
         uint cen = compute_census_3x3(
-            c,
+            s_L[ly + 1][lx + 1],
             s_L[ly][lx],     s_L[ly][lx + 1],     s_L[ly][lx + 2],
             s_L[ly + 1][lx],                      s_L[ly + 1][lx + 2],
             s_L[ly + 2][lx], s_L[ly + 2][lx + 1], s_L[ly + 2][lx + 2]

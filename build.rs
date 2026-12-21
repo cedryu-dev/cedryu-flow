@@ -133,4 +133,11 @@ fn main() {
             );
         }
     }
+    for (name, rel_path) in [
+        ("stage2b_splat", "shaders/stage2b_splat.comp"),
+        ("stage2c_midflow", "shaders/stage2c_midflow.comp"),
+    ] {
+        let out_file = out_dir.join(format!("{}.spv", name));
+        compile_shader(compiler, is_glslang, false, Path::new(rel_path), &out_file, &[]);
+    }
 }

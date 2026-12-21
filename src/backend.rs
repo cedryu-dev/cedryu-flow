@@ -166,6 +166,8 @@ fn probe_history_format(instance: &ash::Instance, pdev: vk::PhysicalDevice) -> v
 pub struct ShaderBinaries {
     pub stage1: &'static [u8],
     pub stage2: &'static [u8],
+    pub stage2b: &'static [u8],
+    pub stage2c: &'static [u8],
     pub stage3: &'static [u8],
 }
 
@@ -176,24 +178,32 @@ pub fn load_embedded_spirv(caps: &BackendCaps) -> ShaderBinaries {
                 ShaderBinaries {
                     stage1: include_bytes!(concat!(env!("OUT_DIR"), "/stage1_spd_pyramid_amd_w32.spv")),
                     stage2: include_bytes!(concat!(env!("OUT_DIR"), "/stage2_flow_refine_amd_w32.spv")),
-                    stage3: include_bytes!(concat!(env!("OUT_DIR"), "/stage3_synth_easu_osd_amd_w32.spv")),
+            stage2b: include_bytes!(concat!(env!("OUT_DIR"), "/stage2b_splat.spv")),
+            stage2c: include_bytes!(concat!(env!("OUT_DIR"), "/stage2c_midflow.spv")),
+            stage3: include_bytes!(concat!(env!("OUT_DIR"), "/stage3_synth_easu_osd_amd_w32.spv")),
                 }
             } else {
                 ShaderBinaries {
                     stage1: include_bytes!(concat!(env!("OUT_DIR"), "/stage1_spd_pyramid_amd_w64.spv")),
                     stage2: include_bytes!(concat!(env!("OUT_DIR"), "/stage2_flow_refine_amd_w64.spv")),
-                    stage3: include_bytes!(concat!(env!("OUT_DIR"), "/stage3_synth_easu_osd_amd_w64.spv")),
+            stage2b: include_bytes!(concat!(env!("OUT_DIR"), "/stage2b_splat.spv")),
+            stage2c: include_bytes!(concat!(env!("OUT_DIR"), "/stage2c_midflow.spv")),
+            stage3: include_bytes!(concat!(env!("OUT_DIR"), "/stage3_synth_easu_osd_amd_w64.spv")),
                 }
             }
         }
         ActiveProfile::Nvidia => ShaderBinaries {
             stage1: include_bytes!(concat!(env!("OUT_DIR"), "/stage1_spd_pyramid_nvidia.spv")),
             stage2: include_bytes!(concat!(env!("OUT_DIR"), "/stage2_flow_refine_nvidia.spv")),
+            stage2b: include_bytes!(concat!(env!("OUT_DIR"), "/stage2b_splat.spv")),
+            stage2c: include_bytes!(concat!(env!("OUT_DIR"), "/stage2c_midflow.spv")),
             stage3: include_bytes!(concat!(env!("OUT_DIR"), "/stage3_synth_easu_osd_nvidia.spv")),
         },
         ActiveProfile::Intel => ShaderBinaries {
             stage1: include_bytes!(concat!(env!("OUT_DIR"), "/stage1_spd_pyramid_intel.spv")),
             stage2: include_bytes!(concat!(env!("OUT_DIR"), "/stage2_flow_refine_intel.spv")),
+            stage2b: include_bytes!(concat!(env!("OUT_DIR"), "/stage2b_splat.spv")),
+            stage2c: include_bytes!(concat!(env!("OUT_DIR"), "/stage2c_midflow.spv")),
             stage3: include_bytes!(concat!(env!("OUT_DIR"), "/stage3_synth_easu_osd_intel.spv")),
         },
         ActiveProfile::Universal => {
@@ -201,13 +211,17 @@ pub fn load_embedded_spirv(caps: &BackendCaps) -> ShaderBinaries {
                 ShaderBinaries {
                     stage1: include_bytes!(concat!(env!("OUT_DIR"), "/stage1_spd_pyramid_universal_sg.spv")),
                     stage2: include_bytes!(concat!(env!("OUT_DIR"), "/stage2_flow_refine_universal_sg.spv")),
-                    stage3: include_bytes!(concat!(env!("OUT_DIR"), "/stage3_synth_easu_osd_universal_sg.spv")),
+            stage2b: include_bytes!(concat!(env!("OUT_DIR"), "/stage2b_splat.spv")),
+            stage2c: include_bytes!(concat!(env!("OUT_DIR"), "/stage2c_midflow.spv")),
+            stage3: include_bytes!(concat!(env!("OUT_DIR"), "/stage3_synth_easu_osd_universal_sg.spv")),
                 }
             } else {
                 ShaderBinaries {
                     stage1: include_bytes!(concat!(env!("OUT_DIR"), "/stage1_spd_pyramid_universal.spv")),
                     stage2: include_bytes!(concat!(env!("OUT_DIR"), "/stage2_flow_refine_universal.spv")),
-                    stage3: include_bytes!(concat!(env!("OUT_DIR"), "/stage3_synth_easu_osd_universal.spv")),
+            stage2b: include_bytes!(concat!(env!("OUT_DIR"), "/stage2b_splat.spv")),
+            stage2c: include_bytes!(concat!(env!("OUT_DIR"), "/stage2c_midflow.spv")),
+            stage3: include_bytes!(concat!(env!("OUT_DIR"), "/stage3_synth_easu_osd_universal.spv")),
                 }
             }
         }

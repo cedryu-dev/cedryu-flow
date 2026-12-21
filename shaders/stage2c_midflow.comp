@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "common/push_constants.glsl"
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0)  uniform sampler2D u_CurrSrc;
+layout(set = 0, binding = 1)  uniform sampler2D u_PrevSrc;
+layout(set = 0, binding = 12) uniform sampler2D u_RefinedFlowTex;
+layout(set = 0, binding = 15) uniform sampler2D u_CurrHudTex;
+layout(set = 0, binding = 21, rgba16f) writeonly uniform image2D u_MidFlowOut;
+layout(set = 0, binding = 23) uniform sampler2D u_BiFlowTex;
+
+vec2 sample_v1(vec2 pos_px, vec2 inv_flow) {
+    return textureLod(u_BiFlowTex, clamp((pos_px + 0.5) * inv_flow, vec2(0.0), vec2(1.0)), 0.0).xy;
+}
+
+vec2 sample_v0(vec2 pos_px, vec2 inv_flow) {
+    return textureLod(u_BiFlowTex, clamp((pos_px + 0.5) * inv_flow, vec2(0.0), vec2(1.0)), 0.0).zw;
+}
+
+float luma_err2(vec3 d) {
+    float ld = dot(d, vec3(0.299, 0.587, 0.114));
+    return dot(d, d) * 0.55 + ld * ld * 1.35;
+}
+
+void main() {
+    ivec2 flow_size = unpack_u16x2(pc.flow_size_packed);
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= flow_size.x || gid.y >= flow_size.y) return;
+
+    vec2 inv_flow = 1.0 / vec2(max(flow_size, ivec2(1)));
+    vec2 pos_f = vec2(gid);
+    vec2 uv = (pos_f + 0.5) * inv_flow;
+    float a = clamp(pc.alpha, 0.0, 1.0);
+
+    float hud = texture(u_CurrHudTex, uv).r;
+    float hud_thresh = unpackHalf2x16(pc.sharp_hud_f16).y;
+    if (hud >= hud_thresh) {
+        imageStore(u_MidFlowOut, gid, vec4(0.0, 0.0, 1.0, 0.0));
+        return;
+    }
+
+    vec2 fov_d = (uv - vec2(0.5)) * vec2(1.0, 0.85);
+    bool in_fovea = (dot(fov_d, fov_d) < 0.22);
+
+    vec4 self_bi = texelFetch(u_BiFlowTex, gid, 0);
+    float raw_conf1 = texelFetch(u_RefinedFlowTex, gid, 0).z;
+
+    vec2 v0_chk = sample_v0(pos_f + self_bi.xy, inv_flow);
+    vec2 v1_chk = sample_v1(pos_f - self_bi.zw, inv_flow);
+    float fb1 = exp2(-length(self_bi.xy - v0_chk) * 0.85) * mix(0.35, 1.0, raw_conf1);
+    float fb0 = exp2(-length(self_bi.zw - v1_chk) * 0.85);
+
+    vec2 best_v = (fb1 >= fb0) ? self_bi.xy : self_bi.zw;
+    float best_conf = max(fb1, fb0);
+
+    vec2 uv_p0 = clamp(uv + best_v * inv_flow * a, vec2(0.0), vec2(1.0));
+    vec2 uv_c0 = clamp(uv - best_v * inv_flow * (1.0 - a), vec2(0.0), vec2(1.0));
+    float best_err2 = luma_err2(texture(u_PrevSrc, uv_p0).rgb - texture(u_CurrSrc, uv_c0).rgb);
+
+    vec2 f1_end = sample_v1(pos_f - best_v * (1.0 - a), inv_flow);
+    vec2 f0_end = sample_v0(pos_f + best_v * a, inv_flow);
+    float best_ec = length(f1_end - best_v);
+    float best_ep = length(f0_end - best_v);
+
+    if (best_err2 < 0.0006 && max(best_ec, best_ep) < 0.35 && best_conf > 0.72) {
+        imageStore(u_MidFlowOut, gid, vec4(best_v, best_conf, 0.0));
+        return;
+    }
+
+    float best_score = best_err2
+                     + 0.0030 * min(min(best_ec, best_ep), 10.0)
+                     + 0.0014 * min(max(best_ec, best_ep), 10.0);
+
+#define EVAL_BI_CAND(CV_EXPR) { \
+    vec2 cv = (CV_EXPR); \
+    if (dot(cv - best_v, cv - best_v) >= 0.09) { \
+        vec2 up = uv + cv * inv_flow * a; \
+        vec2 uc = uv - cv * inv_flow * (1.0 - a); \
+        if (all(greaterThanEqual(up, vec2(0.0))) && all(lessThanEqual(up, vec2(1.0))) && \
+            all(greaterThanEqual(uc, vec2(0.0))) && all(lessThanEqual(uc, vec2(1.0)))) { \
+            float e2 = luma_err2(texture(u_PrevSrc, up).rgb - texture(u_CurrSrc, uc).rgb); \
+            if (e2 < best_score) { \
+                vec2 fc_e = sample_v1(pos_f - cv * (1.0 - a), inv_flow); \
+                vec2 fp_e = sample_v0(pos_f + cv * a, inv_flow); \
+                float ec = length(fc_e - cv); \
+                float ep = length(fp_e - cv); \
+                float sc = e2 + 0.0030 * min(min(ec, ep), 10.0) + 0.0014 * min(max(ec, ep), 10.0); \
+                if (sc < best_score) { \
+                    best_score = sc; best_err2 = e2; best_v = cv; \
+                    best_ec = ec; best_ep = ep; \
+                } \
+            } \
+        } \
+    } \
+}
+
+    EVAL_BI_CAND(self_bi.xy)
+    EVAL_BI_CAND(self_bi.zw)
+
+    vec2 pull_c1 = sample_v1(pos_f - self_bi.xy * (1.0 - a), inv_flow);
+    vec2 pull_p1 = sample_v0(pos_f + self_bi.zw * a, inv_flow);
+    EVAL_BI_CAND(pull_c1)
+    EVAL_BI_CAND(pull_p1)
+
+    vec2 pull_c2 = sample_v1(pos_f - pull_c1 * (1.0 - a), inv_flow);
+    vec2 pull_p2 = sample_v0(pos_f + pull_p1 * a, inv_flow);
+    EVAL_BI_CAND(pull_c2)
+    EVAL_BI_CAND(pull_p2)
+
+    if (best_err2 > 0.0012 || min(best_ec, best_ep) > 0.65) {
+        const ivec2 inner_r[4] = ivec2[4](ivec2(4, 0), ivec2(-4, 0), ivec2(0, 4), ivec2(0, -4));
+        for (int k = 0; k < 4; ++k) {
+            vec4 nb = texelFetch(u_BiFlowTex, clamp(gid + inner_r[k], ivec2(0), flow_size - 1), 0);
+            EVAL_BI_CAND(nb.xy)
+            EVAL_BI_CAND(nb.zw)
+        }
+    }
+
+    if ((in_fovea && (best_err2 > 0.0016 || min(best_ec, best_ep) > 0.85)) || best_err2 > 0.016) {
+        const ivec2 outer_r[8] = ivec2[8](
+            ivec2( 6,  6), ivec2(-6,  6), ivec2( 6, -6), ivec2(-6, -6),
+            ivec2(11,  0), ivec2(-11, 0), ivec2( 0, 11), ivec2( 0,-11)
+        );
+        for (int k = 0; k < 8; ++k) {
+            vec4 nb = texelFetch(u_BiFlowTex, clamp(gid + outer_r[k], ivec2(0), flow_size - 1), 0);
+            EVAL_BI_CAND(nb.xy)
+            EVAL_BI_CAND(nb.zw)
+        }
+    }
+#undef EVAL_BI_CAND
+
+    float occ_hint = 0.0;
+    if (best_err2 > 0.0018) {
+        float sc_curr = exp2(-best_ec * 0.95);
+        float sc_prev = exp2(-best_ep * 0.95);
+        float asym = sc_curr - sc_prev;
+        float one_valid = smoothstep(0.18, 0.55, max(sc_curr, sc_prev));
+        float strength  = smoothstep(0.0018, 0.010, best_err2) * smoothstep(0.03, 0.20, abs(asym)) * one_valid;
+        occ_hint = sign(asym) * strength;
+    }
+
+    float fb_mid_conf = clamp(max(exp2(-best_ec * 0.55), exp2(-best_ep * 0.55)), 0.15, 1.0);
+    imageStore(u_MidFlowOut, gid, vec4(best_v, fb_mid_conf, occ_hint));
+}

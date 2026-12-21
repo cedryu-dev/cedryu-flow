@@ -8,3 +8,6 @@ tests/real_sim/v7*.ppm
 __pycache__/
 *.pyc
 /tools/
+eval_report*.ppm
+dbg_*.ppm
+rep_*.ppm
