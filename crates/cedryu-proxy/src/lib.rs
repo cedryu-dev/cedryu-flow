@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+pub mod vk_layer;
 
 pub const NESTED_WAYLAND_SOCKET_NAME: &str = "cedryu-0";
 

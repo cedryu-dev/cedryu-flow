@@ -3,7 +3,7 @@ use cedryu_ipc::{
     locale::AppLocale, runtime_socket_path, runtime_telemetry_path, SharedTelemetryBuffer,
     TelemetrySnapshot,
 };
-use cedryu_proxy::NESTED_WAYLAND_SOCKET_NAME;
+use cedryu_layer::NESTED_WAYLAND_SOCKET_NAME;
 
 fn main() {
     let locale = AppLocale::detect_adaptive("auto", None);

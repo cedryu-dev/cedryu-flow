@@ -1,5 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
 [package]
 name = "cedryu-proxy"
-version = "0.1.0"
-edition = "2021"
-license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "cedryu_layer"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ash = "0.38"
+cedryu-core = { path = "../cedryu-core" }
+cedryu-pacer = { path = "../cedryu-pacer" }

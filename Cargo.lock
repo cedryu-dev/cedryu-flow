@@ -59,6 +59,11 @@ version = "0.1.0"
 [[package]]
 name = "cedryu-proxy"
 version = "0.1.0"
+dependencies = [
+ "ash",
+ "cedryu-core",
+ "cedryu-pacer",
+]
 
 [[package]]
 name = "cedryud"

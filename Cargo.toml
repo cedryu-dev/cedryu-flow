@@ -16,3 +16,8 @@ edition = "2021"
 license = "Apache-2.0"
 authors = ["Cedryu Flow Contributors"]
 repository = "https://github.com/cedryu-dev/cedryu-flow"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
