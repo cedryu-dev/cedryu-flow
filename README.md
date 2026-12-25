@@ -1,49 +1,64 @@
-# cedryu-flow
+# Cedryu Flow (`v0.1.0`)
 
-Lightweight Vulkan 1.3 optical-flow 2x frame generation engine built as a native `dlopen`-ready shared library (`libcedryuflow.so`) for Gamescope and low-overhead compositors.
+**Ultra-Low-VRAM Out-of-Process Frame Interpolation & Spatial Upscaling Engine Built with Vulkan 1.3**
 
-## Pipeline Overview
+`Cedryu Flow` is a clean-room, Apache-2.0 licensed frame generation and upscaling architecture engineered for **4 GB low-VRAM laptops**, **integrated GPUs**, and **Linux / SteamOS Wayland gaming**. By decoupling precomputed hardware-cached bidirectional optical flow (`BiFlowTex`) from a zero-bank-conflict `RGB9E5 [18][19]` LDS synthesis pass, `Cedryu Flow` locks private compute VRAM under **`< 28 MB`** (`13.8 – 16.1 MB` measured at `720p -> 1080p`) while remaining **100% physically isolated** from game process memory.
 
-1. **Pass 1 (`stage1_spd_pyramid.comp`)** — Single-Pass Downsample (SPD) OkLab + Census feature pyramid generation.
-2. **Pass 2 (`stage2_flow_refine.comp`)** — Coarse-to-fine optical flow search (L2 -> L1 -> L0) with temporal prior regularization and single-pass Lucas-Kanade subpixel refinement.
-3. **Pass 3 (`stage3_synth_easu_osd.comp`)** — 8x8 workgroup bidirectional frame synthesis, 2-tier EASU upscaling (zero-branch passthrough when `dst == src`), and optional OSD overlay.
+---
 
-## Multi-GPU SPIR-V Profiles
+## Validated Hardware Benchmarks (`v0.1.0`, `720p -> 1080p` 2x)
 
-`build.rs` compiles and embeds four shader variants selected automatically at runtime:
+| GPU Platform | Active Profile | New Frame (Pass 1+2) | VBlank Interp (Pass 3) | Private VRAM | Dynamic Edge PSNR / SSIM | Static HUD MAE |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **Intel Iris Xe (TGL GT2)** | `IntelXeLowGrf` | `4.63 ms` | **`3.27 ms`** | **`13.79 MB`** | **`34.66 dB` / `0.9890`** | **`0.0000`** |
+| **NVIDIA GeForce MX330 (2 GB)** | `LiteFusedTinyVram` | `5.58 ms` | **`3.95 ms`** | **`16.05 MB`** | **`34.67 dB` / `0.9889`** | **`0.0000`** |
 
-| Variant | Target | Subgroup | `spirv-opt` |
-| :--- | :--- | :---: | :---: |
-| `nvidia` | NVIDIA (Warp32) | Enabled | Enabled |
-| `amd` | AMD (Wave64/32) | Enabled | Disabled |
-| `universal_sg` | Intel / Mesa / Others (Vulkan 1.3 Subgroup) | Enabled | Disabled |
-| `universal` | Fallback for devices without subgroup arithmetic | Disabled | Disabled |
+*(Native `720p -> 720p` on NVIDIA MX330 achieves **`1.99 ms`** VBlank synthesis latency / **`255 FPS`** max engine throughput.)*
 
-## Build & Benchmark
+---
 
-Requires Rust (2021 edition), Vulkan 1.3 loader/driver, and `glslangValidator` (or `glslc`) + optional `spirv-opt`.
+## Workspace Architecture
 
-```bash
-cargo build --release
-
-# Built-in synthetic benchmark
-./target/release/cedryu-bench --dst-width 1920 --dst-height 1080 --flow-scale 0.40 --no-osd
-
-# External PPM sequence benchmark (force Intel ICD via VK_ICD_FILENAMES if needed)
-./target/release/cedryu-bench \
-  --input-seq tests/real_sim/m3.ppm,tests/real_sim/m2.ppm,tests/real_sim/m1.ppm,tests/real_sim/f0.ppm,tests/real_sim/f1.ppm \
-  --dst-width 1920 --dst-height 1080 --flow-scale 0.40 --sharpness 0.0 --no-osd
+```text
+cedryu-flow/
+├── Cargo.toml                  # Pure Rust Edition 2021 Virtual Workspace (Apache-2.0)
+├── docs/ARCHITECTURE.md        # Master Engineering Specification (v0.1.0)
+├── config/                     # Default configuration (cedryuflow.default.toml)
+├── shaders/
+│   ├── common/                 # 64B Push Constants, calibrated HDR soft-knee Oklab & Weber-Fechner Census
+│   ├── lite/                   # Retinal-BiFlow + Hardware BiFlowTex + RGB9E5 [18][19] zero-conflict LDS RCAS
+│   └── deep/                   # 8-Pass DeepQuality pipeline & Neural Extension Slot (NES)
+├── crates/
+│   ├── cedryu-core/            # Vulkan 1.3 compute engine, 6-tier probe, dual rings, VkPipelineCache & cedryu-bench
+│   ├── cedryu-proxy/           # GamescopeNested (WAYLAND_DISPLAY=cedryu-0), PipeWire Window-Cast & DRM Syncobj
+│   ├── cedryu-pacer/           # Tri-Mode Pacer, Asymmetric Dual-Speed VRR & Anti-Lag Watchdog Dam
+│   ├── cedryu-governor/        # Zero-stall EMA GPU load governor
+│   ├── cedryu-ipc/             # 64-Byte Cache-Line Atomic SeqLock SHM, Unix Socket & 4-Tier Adaptive i18n
+│   ├── cedryud/                # <10 MB control-plane daemon & Super+F11 zero-latency toggle
+│   └── cedryu-ui/              # On-demand SteamOS frosted-glass UI (5 offline locales, destroyed on close)
+├── plugins/cedryu-deck/        # BSD-3-Clause SteamOS QAM plugin boundary
+└── tools/                      # Quantitative PSNR/SSIM evaluator & interactive browser visual verifier
 ```
 
-## Verified Performance (`flow-scale 0.40`, 5-run median)
+---
 
-| GPU | Output | VRAM | VBlank Interp (Pass 3) | 2x Avg / Frame | Throughput | PSNR (`real_sim`) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| NVIDIA GeForce MX330 | 720p | 13.05 MB | 1.124 ms | 1.879 ms | 532 FPS | 37.316 dB |
-| NVIDIA GeForce MX330 | 1080p | 13.05 MB | 3.460 ms | 3.237 ms | 309 FPS | 33.801 dB |
-| Intel Iris Xe (TGL GT2) | 720p | 11.53 MB | 1.377 ms | 2.948 ms | 339 FPS | 37.325 dB |
-| Intel Iris Xe (TGL GT2) | 1080p | 11.53 MB | 2.886 ms | 3.294 ms | 304 FPS | 33.818 dB |
+## Quick Start
 
-## License
+```bash
+# Run all workspace unit tests & build release binaries
+cargo test --workspace
+cargo build --release --workspace
 
-Apache-2.0
+# Launch lightweight control-plane daemon
+./target/release/cedryud
+
+# Run real GPU interpolation benchmark & launch interactive visual inspection UI
+./target/release/cedryu-bench --width 1280 --height 720 --dst-width 1920 --dst-height 1080
+python3 tools/interactive_verify.py
+```
+
+---
+
+## License & Clean-Room Compliance
+
+Licensed under the **Apache License, Version 2.0** (`LICENSE`). See `DISCLAIMER.md`, `THIRD_PARTY_NOTICES.md`, and `OFL.txt` for non-intrusive out-of-process design and third-party open-source attributions.

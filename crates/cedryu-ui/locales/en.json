@@ -1,0 +1,9 @@
+{
+  "title": "Cedryu Flow",
+  "mode_simple": "Simple",
+  "mode_expert": "Expert",
+  "active": "Frame Generation Active",
+  "profile": "Hardware Profile",
+  "vblank_ms": "VBlank Synth Latency",
+  "vram_mb": "Private Compute VRAM"
+}

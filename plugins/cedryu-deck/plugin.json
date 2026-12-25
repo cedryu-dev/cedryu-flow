@@ -1,0 +1,10 @@
+{
+  "name": "CedryuDeck",
+  "author": "Cedryu Flow Contributors",
+  "license": "BSD-3-Clause",
+  "flags": [],
+  "publish": {
+    "tags": ["performance", "frame-generation", "vulkan"],
+    "description": "SteamOS QAM controller for Cedryu Flow daemon via Unix Domain Socket IPC."
+  }
+}

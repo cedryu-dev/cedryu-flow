@@ -1,0 +1,9 @@
+{
+  "title": "Cedryu Flow 제어판",
+  "mode_simple": "간편 모드",
+  "mode_expert": "전문가 원격측정",
+  "active": "프레임 생성 활성화됨",
+  "profile": "하드웨어 프로필",
+  "vblank_ms": "VBlank 합성 지연 시간",
+  "vram_mb": "전용 연산 VRAM"
+}

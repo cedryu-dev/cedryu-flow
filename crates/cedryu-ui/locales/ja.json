@@ -1,0 +1,9 @@
+{
+  "title": "Cedryu Flow コントロール",
+  "mode_simple": "シンプル",
+  "mode_expert": "エキスパート",
+  "active": "フレーム生成 有効",
+  "profile": "ハードウェアプロファイル",
+  "vblank_ms": "VBlank 合成レイテンシ",
+  "vram_mb": "専用演算 VRAM"
+}

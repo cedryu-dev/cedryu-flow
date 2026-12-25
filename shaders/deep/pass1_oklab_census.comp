@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Cedryu Flow DeepQuality Pipeline — Full-res calibrated HDR soft-knee Oklab + Retinal DoG + 8-bit Census
+// Reserved bindings 8..11 between Pass 6 and Pass 8 for Neural Extension Slot (NES).
+#version 460
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+void main() {}

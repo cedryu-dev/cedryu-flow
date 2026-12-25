@@ -1,0 +1,9 @@
+{
+  "title": "Cedryu Flow 控制中心",
+  "mode_simple": "简易模式",
+  "mode_expert": "专家遥测",
+  "active": "视网膜双向补帧已启用",
+  "profile": "硬件感知配置文件",
+  "vblank_ms": "VBlank 插帧合成延迟",
+  "vram_mb": "引擎私有运算显存"
+}

@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: Apache-2.0
+pub mod backend;
+pub mod engine;
+
+use ash::vk;
+use engine::CedryuEngine;
+use std::ptr;
+
+pub const CEDRYU_ABI_VERSION: u32 = 1;
+
+#[repr(C)]
+pub struct CedryuHostInfo {
+    pub abi_version: u32,
+    pub instance: vk::Instance,
+    pub physical_device: vk::PhysicalDevice,
+    pub device: vk::Device,
+    pub compute_queue: vk::Queue,
+    pub compute_queue_family: u32,
+    pub ofa_queue: vk::Queue,
+    pub ofa_queue_family: u32,
+    pub max_width: u32,
+    pub max_height: u32,
+    pub requested_profile: u32,
+    pub flow_scale: f32,
+}
+
+#[repr(C)]
+pub struct CedryuDispatchInfo {
+    pub cmd: vk::CommandBuffer,
+    pub src_image: vk::Image,
+    pub src_view: vk::ImageView,
+    pub dst_image: vk::Image,
+    pub dst_view: vk::ImageView,
+    pub src_width: u32,
+    pub src_height: u32,
+    pub dst_width: u32,
+    pub dst_height: u32,
+    pub alpha: f32,
+    pub is_new_frame: u32,
+    pub mode: u32,
+    pub color_profile: u32,
+    pub paper_white_nits: f32,
+    pub sharpness: f32,
+    pub flags: u32,
+}
+
+pub struct CedryuContext {
+    pub engine: CedryuEngine,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn cedryu_create(info: *const CedryuHostInfo) -> *mut CedryuContext {
+    if info.is_null() {
+        return ptr::null_mut();
+    }
+    let host = &*info;
+    if host.abi_version != CEDRYU_ABI_VERSION {
+        eprintln!("[cedryuflow] ABI version mismatch: got {}, expected {}", host.abi_version, CEDRYU_ABI_VERSION);
+        return ptr::null_mut();
+    }
+    match CedryuEngine::new(host) {
+        Ok(engine) => {
+            eprintln!(
+                "[cedryuflow] Ready | GPU: {} | Profile: {} | FlowScale: {:.2} | VRAM: {:.2} MB",
+                engine.caps.device_name,
+                engine.caps.profile.name(),
+                engine.caps.flow_scale,
+                engine.vram_usage_bytes() as f64 / (1024.0 * 1024.0),
+            );
+            Box::into_raw(Box::new(CedryuContext { engine }))
+        }
+        Err(err) => {
+            eprintln!("[cedryuflow] Init failed: {err}");
+            ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn cedryu_dispatch(
+    ctx: *mut CedryuContext,
+    desc: *const CedryuDispatchInfo,
+) -> vk::Result {
+    if ctx.is_null() || desc.is_null() {
+        return vk::Result::ERROR_INITIALIZATION_FAILED;
+    }
+    (&mut *ctx).engine.dispatch(&*desc)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn cedryu_active_profile(ctx: *const CedryuContext) -> u32 {
+    if ctx.is_null() {
+        return 0;
+    }
+    (*ctx).engine.caps.profile as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn cedryu_destroy(ctx: *mut CedryuContext) {
+    if !ctx.is_null() {
+        drop(Box::from_raw(ctx));
+    }
+}
+pub mod hardware_probe;
+pub mod rings;
+pub mod neural;
+pub mod color_calib;

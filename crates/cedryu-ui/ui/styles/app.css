@@ -1,0 +1,28 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+:root {
+  --bg-base: #0c0e12;
+  --surface-glass: rgba(24, 27, 33, 0.74);
+  --accent-glacier: #38BDF8;
+  --text-primary: #F1F5F9;
+  --text-muted: #94A3B8;
+}
+body {
+  margin: 0;
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-family: "TASA Orbiter", "Noto Sans CJK TC", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.glass-panel {
+  max-width: 520px;
+  margin: 24px auto;
+  padding: 20px 24px;
+  background: var(--surface-glass);
+  backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+}
+.metric-value {
+  color: var(--accent-glacier);
+  font-weight: 600;
+}

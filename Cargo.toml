@@ -1,25 +1,18 @@
-[package]
-name = "cedryu-flow"
+# SPDX-License-Identifier: Apache-2.0
+[workspace]
+resolver = "2"
+members = [
+    "crates/cedryu-ipc",
+    "crates/cedryu-core",
+    "crates/cedryu-pacer",
+    "crates/cedryu-governor",
+    "crates/cedryu-proxy",
+    "crates/cedryud",
+]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Lightweight Gamescope dlopen native Vulkan 1.3 optical-flow frame generation engine"
-
-[lib]
-name = "cedryuflow"
-crate-type = ["cdylib", "rlib"]
-
-[[bin]]
-name = "cedryu-bench"
-path = "src/bin/cedryu_bench.rs"
-
-[dependencies]
-ash = "0.38"
-bytemuck = { version = "1.18", features = ["derive"] }
-
-[profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 1
-panic = "abort"
-strip = "symbols"
+authors = ["Cedryu Flow Contributors"]
+repository = "https://github.com/cedryu-dev/cedryu-flow"
