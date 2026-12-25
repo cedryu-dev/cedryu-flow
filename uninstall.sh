@@ -19,6 +19,7 @@ rm -f "${PREFIX}/lib/cedryu-flow/libcedryu_layer.so" \
       "${PREFIX}/bin/cedryu-bench" \
       "${LAYER_DIR}/VkLayer_cedryu_flow.json"
 rm -rf "${PREFIX}/share/licenses/cedryu-flow"
+rm -rf "${PREFIX}/share/doc/cedryu-flow"
 rmdir "${PREFIX}/lib/cedryu-flow" 2>/dev/null || true
 
 echo "[OK] Removed Cedryu Flow from ${PREFIX}"

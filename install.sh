@@ -79,6 +79,13 @@ for doc in LICENSE THIRD_PARTY_NOTICES.md DISCLAIMER.md; do
   fi
 done
 
+for cfg in "${SCRIPT_DIR}/config/cedryuflow.default.toml" "${SCRIPT_DIR}/cedryuflow.default.toml"; do
+  if [[ -f "$cfg" ]]; then
+    install -Dm644 "$cfg" "${STAGING_PREFIX}/share/doc/cedryu-flow/cedryuflow.default.toml"
+    break
+  fi
+done
+
 echo "[OK] Installed Cedryu Flow to ${STAGING_PREFIX}"
 echo "     Layer manifest: ${STAGING_LAYER_DIR}/VkLayer_cedryu_flow.json"
 echo "     Library path  : ${RUNTIME_PREFIX}/lib/cedryu-flow/libcedryu_layer.so"

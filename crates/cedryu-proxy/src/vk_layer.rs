@@ -496,6 +496,8 @@ unsafe fn cstr_eq(p_name: *const c_char, target: &str) -> bool {
     !p_name.is_null() && CStr::from_ptr(p_name).to_bytes() == target.as_bytes()
 }
 
+/// # Safety
+/// Vulkan loader/runtime callback; caller must pass valid Vulkan handles and pointers per the Vulkan specification.
 #[no_mangle]
 pub unsafe extern "system" fn cedryu_EnumerateInstanceLayerProperties(
     p_property_count: *mut u32,
@@ -518,6 +520,8 @@ pub unsafe extern "system" fn cedryu_EnumerateInstanceLayerProperties(
     }
 }
 
+/// # Safety
+/// Vulkan loader/runtime callback; caller must pass valid Vulkan handles and pointers per the Vulkan specification.
 #[no_mangle]
 pub unsafe extern "system" fn cedryu_EnumerateInstanceExtensionProperties(
     p_layer_name: *const c_char,
@@ -533,6 +537,8 @@ pub unsafe extern "system" fn cedryu_EnumerateInstanceExtensionProperties(
     vk::Result::ERROR_LAYER_NOT_PRESENT
 }
 
+/// # Safety
+/// Vulkan loader/runtime callback; caller must pass valid Vulkan handles and pointers per the Vulkan specification.
 #[no_mangle]
 pub unsafe extern "system" fn cedryu_EnumerateDeviceExtensionProperties(
     physical_device: vk::PhysicalDevice,
@@ -560,6 +566,8 @@ pub unsafe extern "system" fn cedryu_EnumerateDeviceExtensionProperties(
     }
 }
 
+/// # Safety
+/// Vulkan loader/runtime callback; caller must pass valid Vulkan handles and pointers per the Vulkan specification.
 #[no_mangle]
 pub unsafe extern "system" fn cedryu_CreateInstance(
     p_create_info: *const vk::InstanceCreateInfo<'_>,
@@ -576,7 +584,7 @@ pub unsafe extern "system" fn cedryu_CreateInstance(
 
     let fp_create: PfnCreateInstance =
         match next_gipa(vk::Instance::null(), c"vkCreateInstance".as_ptr()) {
-            Some(f) => std::mem::transmute(f),
+            Some(f) => std::mem::transmute::<unsafe extern "system" fn(), PfnCreateInstance>(f),
             None => return vk::Result::ERROR_INITIALIZATION_FAILED,
         };
     let res = fp_create(p_create_info, p_allocator, p_instance);
@@ -627,6 +635,8 @@ pub unsafe extern "system" fn cedryu_CreateInstance(
     vk::Result::SUCCESS
 }
 
+/// # Safety
+/// Vulkan loader/runtime callback; caller must pass valid Vulkan handles and pointers per the Vulkan specification.
 #[no_mangle]
 pub unsafe extern "system" fn cedryu_DestroyInstance(
     instance: vk::Instance,
@@ -645,6 +655,8 @@ pub unsafe extern "system" fn cedryu_DestroyInstance(
     }
 }
 
+/// # Safety
+/// Vulkan loader/runtime callback; caller must pass valid Vulkan handles and pointers per the Vulkan specification.
 #[no_mangle]
 pub unsafe extern "system" fn cedryu_CreateDevice(
     physical_device: vk::PhysicalDevice,
@@ -688,7 +700,7 @@ pub unsafe extern "system" fn cedryu_CreateDevice(
 
     let fp_create_dev: PfnCreateDevice =
         match next_gipa(inst_handle, c"vkCreateDevice".as_ptr()) {
-            Some(f) => std::mem::transmute(f),
+            Some(f) => std::mem::transmute::<unsafe extern "system" fn(), PfnCreateDevice>(f),
             None => return vk::Result::ERROR_INITIALIZATION_FAILED,
         };
     let res = fp_create_dev(physical_device, p_create_info, p_allocator, p_device);
@@ -739,6 +751,8 @@ pub unsafe extern "system" fn cedryu_CreateDevice(
     vk::Result::SUCCESS
 }
 
+/// # Safety
+/// Vulkan loader/runtime callback; caller must pass valid Vulkan handles and pointers per the Vulkan specification.
 #[no_mangle]
 pub unsafe extern "system" fn cedryu_DestroyDevice(
     device: vk::Device,
@@ -760,6 +774,8 @@ pub unsafe extern "system" fn cedryu_DestroyDevice(
     }
 }
 
+/// # Safety
+/// Vulkan loader/runtime callback; caller must pass valid Vulkan handles and pointers per the Vulkan specification.
 #[no_mangle]
 pub unsafe extern "system" fn cedryu_GetDeviceQueue(
     device: vk::Device,
@@ -785,6 +801,8 @@ pub unsafe extern "system" fn cedryu_GetDeviceQueue(
     }
 }
 
+/// # Safety
+/// Vulkan loader/runtime callback; caller must pass valid Vulkan handles and pointers per the Vulkan specification.
 #[no_mangle]
 pub unsafe extern "system" fn cedryu_GetDeviceQueue2(
     device: vk::Device,
@@ -810,6 +828,8 @@ pub unsafe extern "system" fn cedryu_GetDeviceQueue2(
     }
 }
 
+/// # Safety
+/// Vulkan loader/runtime callback; caller must pass valid Vulkan handles and pointers per the Vulkan specification.
 #[no_mangle]
 pub unsafe extern "system" fn cedryu_CreateSwapchainKHR(
     device: vk::Device,
@@ -1043,6 +1063,8 @@ pub unsafe extern "system" fn cedryu_CreateSwapchainKHR(
     vk::Result::SUCCESS
 }
 
+/// # Safety
+/// Vulkan loader/runtime callback; caller must pass valid Vulkan handles and pointers per the Vulkan specification.
 #[no_mangle]
 pub unsafe extern "system" fn cedryu_DestroySwapchainKHR(
     device: vk::Device,
@@ -1070,6 +1092,8 @@ pub unsafe extern "system" fn cedryu_DestroySwapchainKHR(
     }
 }
 
+/// # Safety
+/// Vulkan loader/runtime callback; caller must pass valid Vulkan handles and pointers per the Vulkan specification.
 #[no_mangle]
 pub unsafe extern "system" fn cedryu_GetSwapchainImagesKHR(
     device: vk::Device,
@@ -1145,6 +1169,8 @@ unsafe fn record_copy_or_blit(
     }
 }
 
+/// # Safety
+/// Vulkan loader/runtime callback; caller must pass valid Vulkan handles and pointers per the Vulkan specification.
 #[no_mangle]
 pub unsafe extern "system" fn cedryu_QueuePresentKHR(
     queue: vk::Queue,
@@ -1458,6 +1484,8 @@ pub unsafe extern "system" fn cedryu_QueuePresentKHR(
     fp_present(queue, &pi_real)
 }
 
+/// # Safety
+/// Vulkan loader/runtime callback; caller must pass valid Vulkan handles and pointers per the Vulkan specification.
 #[no_mangle]
 pub unsafe extern "system" fn cedryu_GetInstanceProcAddr(
     instance: vk::Instance,
@@ -1468,7 +1496,7 @@ pub unsafe extern "system" fn cedryu_GetInstanceProcAddr(
     }
     macro_rules! ret {
         ($fn_item:ident) => {
-            return Some(std::mem::transmute::<_, unsafe extern "system" fn()>($fn_item as *const ()))
+            return Some(std::mem::transmute::<*const (), unsafe extern "system" fn()>($fn_item as *const ()))
         };
     }
     match CStr::from_ptr(p_name).to_bytes() {
@@ -1496,6 +1524,8 @@ pub unsafe extern "system" fn cedryu_GetInstanceProcAddr(
     next.and_then(|f| f(instance, p_name))
 }
 
+/// # Safety
+/// Vulkan loader/runtime callback; caller must pass valid Vulkan handles and pointers per the Vulkan specification.
 #[no_mangle]
 pub unsafe extern "system" fn cedryu_GetDeviceProcAddr(
     device: vk::Device,
@@ -1506,7 +1536,7 @@ pub unsafe extern "system" fn cedryu_GetDeviceProcAddr(
     }
     macro_rules! ret {
         ($fn_item:ident) => {
-            return Some(std::mem::transmute::<_, unsafe extern "system" fn()>($fn_item as *const ()))
+            return Some(std::mem::transmute::<*const (), unsafe extern "system" fn()>($fn_item as *const ()))
         };
     }
     match CStr::from_ptr(p_name).to_bytes() {
@@ -1530,6 +1560,8 @@ pub unsafe extern "system" fn cedryu_GetDeviceProcAddr(
     next.and_then(|f| f(device, p_name))
 }
 
+/// # Safety
+/// Vulkan loader/runtime callback; caller must pass valid Vulkan handles and pointers per the Vulkan specification.
 #[no_mangle]
 pub unsafe extern "system" fn cedryu_GetPhysicalDeviceProcAddr(
     instance: vk::Instance,
@@ -1545,6 +1577,8 @@ pub unsafe extern "system" fn cedryu_GetPhysicalDeviceProcAddr(
     next.and_then(|f| f(instance, p_name))
 }
 
+/// # Safety
+/// Vulkan loader/runtime callback; caller must pass valid Vulkan handles and pointers per the Vulkan specification.
 #[no_mangle]
 pub unsafe extern "system" fn cedryu_NegotiateLoaderLayerInterfaceVersion(
     p_version_struct: *mut VkNegotiateLayerInterface,

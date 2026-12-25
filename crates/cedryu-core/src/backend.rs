@@ -121,11 +121,9 @@ pub fn select_backend(
     let history_format = probe_history_format(instance, pdev);
 
     // 3A 60 FPS 黃金倍率：內顯 (iGPU) 或 <= 4.5GB 入門獨顯採 0.50，中高階獨顯採 0.50 (實測 realsim 37.27 dB)
-    let is_igpu = props.device_type == vk::PhysicalDeviceType::INTEGRATED_GPU;
-    let auto_scale = if is_igpu || (vram_mb > 0 && vram_mb <= 4608) { 0.50 } else { 0.50 };
+    let auto_scale = 0.50;
     let flow_scale = if requested_flow_scale.is_finite()
-        && requested_flow_scale >= 0.25
-        && requested_flow_scale <= 1.0
+        && (0.25..=1.0).contains(&requested_flow_scale)
     {
         requested_flow_scale
     } else {

@@ -2,7 +2,6 @@
 use crate::backend::{load_embedded_spirv, select_backend, BackendCaps};
 use crate::{CedryuDispatchInfo, CedryuHostInfo};
 use ash::vk;
-use std::ffi::CStr;
 use std::time::Instant;
 
 const RING_SIZE: usize = 4;
@@ -903,7 +902,7 @@ impl Drop for CedryuEngine {
     }
 }
 
-fn div_ceil(a: u32, b: u32) -> u32 { (a + b - 1) / b }
+fn div_ceil(a: u32, b: u32) -> u32 { a.div_ceil(b) }
 fn pack_u16x2(x: u32, y: u32) -> u32 { (x & 0xFFFF) | ((y & 0xFFFF) << 16) }
 
 fn f32_to_f16(value: f32) -> u16 {
@@ -928,7 +927,7 @@ fn pack_half2x16(x: f32, y: f32) -> u32 {
 
 fn bytes_to_words(bytes: &[u8]) -> Vec<u32> {
     assert_eq!(bytes.len() % 4, 0, "SPIR-V byte length must be multiple of 4");
-    bytes.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    bytes.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect()
 }
 
 fn find_memory_type(
@@ -1301,7 +1300,7 @@ fn create_compute_pipeline(
             .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)
             .map_err(|e| format!("create_shader_module: {e:?}"))?
     };
-    let entry = CStr::from_bytes_with_nul(b"main\0").unwrap();
+    let entry = c"main";
     let spec_info = spec.map(|(entries, data)| {
         vk::SpecializationInfo::default().map_entries(entries).data(data)
     });

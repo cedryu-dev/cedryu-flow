@@ -9,8 +9,10 @@ fn main() {
     let locale = AppLocale::detect_adaptive("auto", None);
     let telemetry = SharedTelemetryBuffer::new();
 
-    let mut snap = TelemetrySnapshot::default();
-    snap.locale_bcp47 = locale.as_bcp47_bytes();
+    let snap = TelemetrySnapshot {
+        locale_bcp47: locale.as_bcp47_bytes(),
+        ..TelemetrySnapshot::default()
+    };
     telemetry.publish(&snap);
 
     println!(

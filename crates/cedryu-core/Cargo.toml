@@ -3,6 +3,11 @@ name = "cedryu-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+
 
 [lib]
 name = "cedryuflow"
@@ -16,9 +21,3 @@ path = "src/bin/cedryu_bench.rs"
 ash = "0.38"
 bytemuck = { version = "1.18", features = ["derive"] }
 
-[profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 1
-panic = "abort"
-strip = "symbols"

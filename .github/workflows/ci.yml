@@ -20,6 +20,13 @@ jobs:
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Run tests & strict Clippy
+        run: |
+          cargo test --workspace
+          cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Build release workspace & package artifacts
         run: ./tools/package.sh

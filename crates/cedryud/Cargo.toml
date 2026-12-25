@@ -3,10 +3,14 @@ name = "cedryud"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+
 
 [dependencies]
 cedryu-core = { path = "../cedryu-core" }
 cedryu-ipc = { path = "../cedryu-ipc" }
 cedryu-pacer = { path = "../cedryu-pacer" }
-cedryu-governor = { path = "../cedryu-governor" }
 cedryu-proxy = { path = "../cedryu-proxy" }

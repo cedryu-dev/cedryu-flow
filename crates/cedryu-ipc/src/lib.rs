@@ -45,15 +45,17 @@ mod tests {
     #[test]
     fn seqlock_publish_and_read_roundtrip() {
         let buf = SharedTelemetryBuffer::new();
-        let mut snap = TelemetrySnapshot::default();
-        snap.profile_id = 1;
-        snap.multiplier = 2;
-        snap.src_fps_x10 = 600;
-        snap.out_fps_x10 = 1200;
-        snap.pass12_us = 4268;
-        snap.pass3_vblank_us = 2431;
-        snap.vram_kb = 13790;
-        snap.locale_bcp47 = AppLocale::ZhTw.as_bcp47_bytes();
+        let snap = TelemetrySnapshot {
+            profile_id: 1,
+            multiplier: 2,
+            src_fps_x10: 600,
+            out_fps_x10: 1200,
+            pass12_us: 4268,
+            pass3_vblank_us: 2431,
+            vram_kb: 13790,
+            locale_bcp47: AppLocale::ZhTw.as_bcp47_bytes(),
+            ..TelemetrySnapshot::default()
+        };
 
         buf.publish(&snap);
         let out = buf.read_consistent(8).expect("SeqLock read must succeed");

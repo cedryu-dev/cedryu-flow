@@ -42,17 +42,19 @@ Test environment: Linux dual-GPU laptop (NVIDIA GeForce MX330 `10de:1d16` + Inte
 
 Installs into `~/.local/` (`libcedryu_layer.so`, `cedryu-run`, `cedryu-bench`, and `~/.local/share/vulkan/implicit_layer.d/VkLayer_cedryu_flow.json`). Add `~/.local/bin` to your `PATH` if needed.
 
+> Building from source requires **Rust / Cargo `1.88+`** (`slice::as_chunks`, `Cargo.lock` format v4). If you switch between the user-local install and the `.deb` package, run `./uninstall.sh` first so `VK_LAYER_CEDRYU_flow` is not registered twice.
+
 ### Prebuilt Release Archives
 
 - **Portable tarball (SteamOS / Arch / Fedora / Ubuntu):**
   ```bash
-  tar -xzf cedryu-flow-0.1.0-linux-x86_64.tar.gz
-  cd cedryu-flow-0.1.0-linux-x86_64
+  tar -xzf cedryu-flow-0.1.1-linux-x86_64.tar.gz
+  cd cedryu-flow-0.1.1-linux-x86_64
   ./install.sh --skip-build
   ```
 - **Debian / Ubuntu / Mint `.deb`:**
   ```bash
-  sudo apt install ./cedryu-flow_0.1.0_amd64.deb
+  sudo apt install ./cedryu-flow_0.1.1_amd64.deb
   ```
 
 Uninstall with `./uninstall.sh` (or `sudo apt remove cedryu-flow`).
@@ -104,7 +106,8 @@ cedryu-run --res 1280x720 --fps 60 --debug -- \
 - **Hardware validation scope:** All numbers above were measured on an NVIDIA GeForce MX330 + Intel Iris Xe dual-GPU system. **AMD RADV / Steam Deck (800p) and Intel Arc test reports are actively welcome** — the AMD Wave32/Wave64 and Intel Xe shader profiles are implemented and ready for hardware verification.
 - **Vulkan 1.0 validation warnings:** While synchronization barriers report zero validation errors, Vulkan 1.0 applications using the NVIDIA Warp32 profile trigger SPIR-V subgroup capability validation messages (modern Vulkan 1.1–1.3 games and DXVK/VKD3D are unaffected).
 - **High-frequency repeating geometry:** Thin repeating edges (such as fast-rotating gear teeth) at `FlowScale: 0.50` can soften under large inter-frame displacement.
-- **Experimental Decky plugin:** `plugins/cedryu-deck` is currently an early stub placeholder and is not yet part of the `v0.1.0` runtime release.
+- **Experimental Decky plugin:** `plugins/cedryu-deck` is currently an early stub placeholder and is not yet part of the `v0.1.x` runtime release.
+- **Daemon & TOML template scope:** `cedryud` and `crates/cedryu-ui` are not bundled in the default package yet; `config/cedryuflow.default.toml` is installed as a reference template under `share/doc/cedryu-flow/`. The standalone layer is configured via environment variables and `~/.config/cedryu-flow/config.env`.
 
 ## License
 

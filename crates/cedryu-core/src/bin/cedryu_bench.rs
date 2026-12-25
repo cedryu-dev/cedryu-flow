@@ -5,7 +5,6 @@ use cedryuflow::{
     CEDRYU_ABI_VERSION,
 };
 use std::env;
-use std::ffi::CStr;
 use std::fs::{self, File};
 use std::io::Write;
 use std::time::Instant;
@@ -143,7 +142,7 @@ fn read_ppm_rgba(path: &str) -> (u32, u32, Vec<u8>) {
         expected_rgb
     );
     let mut rgba = Vec::with_capacity((w as usize) * (h as usize) * 4);
-    for px in rgb[..expected_rgb].chunks_exact(3) {
+    for px in rgb[..expected_rgb].as_chunks::<3>().0 {
         rgba.push(px[0]);
         rgba.push(px[1]);
         rgba.push(px[2]);
@@ -174,7 +173,7 @@ fn generate_test_frame(w: u32, h: u32, shift_x: i32) -> Vec<u8> {
                 b = 55;
             }
 
-            if x >= 40 && x < 280 && y >= h.saturating_sub(64) && y < h.saturating_sub(40) {
+            if (40..280).contains(&x) && y >= h.saturating_sub(64) && y < h.saturating_sub(40) {
                 r = 225;
                 g = 45;
                 b = 65;
@@ -256,7 +255,7 @@ fn write_ppm(path: &str, w: u32, h: u32, rgba: &[u8]) {
     let mut f = File::create(path).expect("create ppm");
     writeln!(f, "P6\n{w} {h}\n255").unwrap();
     let mut rgb = Vec::with_capacity((w * h * 3) as usize);
-    for px in rgba.chunks_exact(4) {
+    for px in rgba.as_chunks::<4>().0 {
         rgb.extend_from_slice(&px[0..3]);
     }
     f.write_all(&rgb).unwrap();
@@ -295,7 +294,7 @@ fn main() {
 
     unsafe {
         let entry = ash::Entry::load().expect("Failed to load Vulkan loader");
-        let app_name = CStr::from_bytes_with_nul(b"cedryu-bench\0").unwrap();
+        let app_name = c"cedryu-bench";
         let app_info = vk::ApplicationInfo::default()
             .application_name(app_name)
             .api_version(vk::API_VERSION_1_3);

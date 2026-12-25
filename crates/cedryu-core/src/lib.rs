@@ -79,11 +79,15 @@ unsafe fn cedryu_create_inner(
     }
 }
 
+/// # Safety
+/// `info` must be null or point to a valid, initialized `CedryuHostInfo` with live Vulkan handles.
 #[no_mangle]
 pub unsafe extern "C" fn cedryu_create(info: *const CedryuHostInfo) -> *mut CedryuContext {
     cedryu_create_inner(info, None, None)
 }
 
+/// # Safety
+/// `info` must point to a valid `CedryuHostInfo` and `next_gipa`/`next_gdpa` must remain valid for the context lifetime.
 pub unsafe fn cedryu_create_with_loader(
     info: *const CedryuHostInfo,
     next_gipa: vk::PFN_vkGetInstanceProcAddr,
@@ -92,6 +96,8 @@ pub unsafe fn cedryu_create_with_loader(
     cedryu_create_inner(info, Some(next_gipa), Some(next_gdpa))
 }
 
+/// # Safety
+/// `ctx` must be null or returned by `cedryu_create*` with exclusive access; `desc` must be null or a valid `CedryuDispatchInfo`.
 #[no_mangle]
 pub unsafe extern "C" fn cedryu_dispatch(
     ctx: *mut CedryuContext,
@@ -103,6 +109,8 @@ pub unsafe extern "C" fn cedryu_dispatch(
     (&mut *ctx).engine.dispatch(&*desc)
 }
 
+/// # Safety
+/// `ctx` must be null or a valid pointer previously returned by `cedryu_create*`.
 #[no_mangle]
 pub unsafe extern "C" fn cedryu_active_profile(ctx: *const CedryuContext) -> u32 {
     if ctx.is_null() {
@@ -111,6 +119,8 @@ pub unsafe extern "C" fn cedryu_active_profile(ctx: *const CedryuContext) -> u32
     (*ctx).engine.caps.profile as u32
 }
 
+/// # Safety
+/// `ctx` must be null or a valid, uniquely owned pointer returned by `cedryu_create*`, and must not be used after return.
 #[no_mangle]
 pub unsafe extern "C" fn cedryu_destroy(ctx: *mut CedryuContext) {
     if !ctx.is_null() {

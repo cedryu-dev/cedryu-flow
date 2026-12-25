@@ -1,21 +1,3 @@
-fn cedryu_read_shader<P: AsRef<std::path::Path>>(p: P) -> std::io::Result<String> {
-    let path = p.as_ref();
-    if path.exists() {
-        return std::fs::read_to_string(path);
-    }
-    let root = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into()))
-        .join("../../shaders");
-    if let Some(fname) = path.file_name() {
-        for sub in ["lite", "common", "deep", ""] {
-            let cand = if sub.is_empty() { root.join(fname) } else { root.join(sub).join(fname) };
-            if cand.exists() {
-                return std::fs::read_to_string(cand);
-            }
-        }
-    }
-    std::fs::read_to_string(path)
-}
-
 // SPDX-License-Identifier: Apache-2.0
 use std::env;
 use std::path::{Path, PathBuf};

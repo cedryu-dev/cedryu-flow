@@ -1,18 +1,23 @@
-# Cedryu Flow v0.1.0 Default Configuration
+# Cedryu Flow Default Configuration (reference template for cedryud)
 # SPDX-License-Identifier: Apache-2.0
+#
+# Note: The standalone Vulkan layer (libcedryu_layer.so) is configured via
+# environment variables (e.g. ENABLE_CEDRYU=1, CEDRYU_FLOW_SCALE=0.50) and
+# cedryu-run (~/.config/cedryu-flow/config.env).
+# Keys marked "(planned / unwired)" are reserved and not yet read by v0.1.x crates.
 
-language = "auto"               # "auto" | "en" | "zh-TW" | "zh-CN" | "ja" | "ko"
-profile = "auto"                # "auto" | "lite_tiny_vram" | "intel_xe_low_grf" | "steam_deck" | "lite_fused" | "steam_machine_4k60" | "deep_quality"
-multiplier = 2                  # 2 | 3 | 4
-flow_scale = 0.50               # 0.50 .. 0.50 for LiteFused profiles
-sharpness = 0.35                # 0.00 .. 1.00 (Post-RCAS)
-hud_threshold = 0.55            # Static HUD protection threshold
-paper_white_nits = 240.0        # Reference paper white for HDR PQ / scRGB
-fovea_radius = 0.35             # Central visual focus radius for wide bidirectional search
-scene_cut_threshold = 45.0      # Scene-cut bypass threshold
-vrr_enabled = true              # Asymmetric dual-speed VRR tracking
-anti_lag_dam = true             # Hold wl_surface.frame in GamescopeNested (WAYLAND_DISPLAY=cedryu-0)
-anti_lag_watchdog_ms = 28       # Hard timeout (25..33 ms) preventing swapchain deadlock
-osd_enabled = true              # Paper-White ASCII zero-VRAM OSD
-hotkey_toggle = "Super+F11"     # Zero-latency cedryud toggle (<1ms, no WebView wake)
-hotkey_panel = "Super+Shift+F11"# On-demand cedryu-ui wake (destroyed on window close)
+language = "auto"                # "auto" | "en" | "zh-TW" | "zh-CN" | "ja" | "ko" (planned / unwired)
+profile = "auto"                 # "auto" (backend picks AMD/NVIDIA/Intel/Universal); named presets reserved for cedryud
+multiplier = 2                   # 2 (current Vulkan layer); 3 | 4 (planned)
+flow_scale = 0.50                # 0.25 .. 1.00 (default: 0.50; layer env: CEDRYU_FLOW_SCALE)
+sharpness = 0.35                 # 0.00 .. 1.00 (Post-RCAS; cedryud)
+hud_threshold = 0.55             # Static HUD protection threshold (planned / unwired)
+paper_white_nits = 240.0         # Reference paper white in nits for HDR PQ / scRGB
+fovea_radius = 0.35              # Central visual focus radius (planned / unwired)
+scene_cut_threshold = 45.0       # Scene-cut bypass threshold (planned / unwired)
+vrr_enabled = true               # Asymmetric dual-speed VRR tracking (planned / unwired)
+anti_lag_dam = true              # Hold wl_surface.frame in embedded mode (planned / unwired; system gamescope uses gamescope-*)
+anti_lag_watchdog_ms = 28        # Hard timeout in ms (planned / unwired; layer currently fixed at 28 ms)
+osd_enabled = true               # Paper-White ASCII zero-VRAM OSD (planned / unwired)
+hotkey_toggle = "Super+F11"      # Zero-latency toggle (planned / unwired)
+hotkey_panel = "Super+Shift+F11" # On-demand cedryu-ui wake (planned / unwired)
