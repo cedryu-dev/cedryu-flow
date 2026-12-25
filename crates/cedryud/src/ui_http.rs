@@ -316,7 +316,7 @@ fn handle_http(
                         "height": ext.height,
                         "present_mode": if has_ext { present_mode_name(ext.present_mode) } else { "—" },
                         "blit": if has_ext { Some(ext.blit) } else { None },
-                        "flow_scale": if has_ext && ext.flow_scale_x100 > 0 { ext.flow_scale_x100 as f64 / 100.0 } else { cfg.flow_scale as f64 },
+                        "flow_scale": if has_ext && ext.flow_scale_x100 > 0 { ext.flow_scale_x100 as f64 / 100.0 } else { (f64::from(cfg.flow_scale) * 100.0).round() / 100.0 },
                         "locale": cfg.resolved_locale().as_bcp47_str(),
                         "gpus": gpus,
                     })
@@ -346,12 +346,35 @@ fn handle_http(
                         "height": 0,
                         "present_mode": "—",
                         "blit": null,
-                        "flow_scale": cfg.flow_scale,
+                        "flow_scale": (f64::from(cfg.flow_scale) * 100.0).round() / 100.0,
                         "locale": cfg.resolved_locale().as_bcp47_str(),
                         "gpus": gpus,
                     })
                 };
                 send_json(&mut stream, "200 OK", &resp);
+            }
+            ("GET", "/api/capabilities") => {
+                let Ok(guard) = state.lock() else {
+                    send_json(&mut stream, "500 Internal Server Error", &json!({ "error": "lock poisoned" }));
+                    return;
+                };
+                send_json(&mut stream, "200 OK", &json!({
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "api_version": 1,
+                    "multipliers": [2],
+                    "flow_scale": { "min": 0.25, "max": 1.0, "step": 0.05 },
+                    "present_modes": ["MAILBOX", "FIFO", "FIFO_RELAXED", "IMMEDIATE"],
+                    "vram_budget_mb": 64,
+                    "features": {
+                        "shm_telemetry": true,
+                        "zero_blit": true,
+                        "gamescope_ready": true,
+                        "qam_mode": true,
+                        "gamepad_nav": true,
+                        "widget_registry": true
+                    },
+                    "gpus": guard.gpus,
+                }));
             }
             ("GET", "/api/config") => {
                 let Ok(guard) = state.lock() else {

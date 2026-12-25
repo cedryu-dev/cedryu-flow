@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Cedryu Flow</title>
   <link rel="stylesheet" href="styles/app.css" />
+  <link rel="stylesheet" href="styles/steamos-ext.css" />
   <link rel="icon" type="image/svg+xml" href="cedryu-flow-icon.svg" />
 </head>
 <body>
@@ -25,7 +26,7 @@
         <div>
           <div class="brand-row">
             <h1 id="t-title">Cedryu Flow</h1>
-            <span class="ver-pill" id="version-badge">v0.1.1</span>
+            <span class="ver-pill" id="version-badge">v0.1.2</span>
           </div>
           <div class="subline">
             <span class="status-pill" id="status-pill">
@@ -42,6 +43,7 @@
           <button type="button" id="btn-simple" class="active">Simple</button>
           <button type="button" id="btn-expert">Expert</button>
         </div>
+        <button type="button" id="btn-qam" class="btn-qam" title="Steam Deck QAM Compact View (Alt+Q)">QAM</button>
         <div class="select-wrap">
           <svg class="select-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>
@@ -118,6 +120,8 @@
             <canvas id="fps-chart"></canvas>
           </div>
         </section>
+
+        <div id="widget-stage"></div>
 
         <section id="expert-section" class="hidden">
           <div class="metrics-grid">
@@ -261,6 +265,16 @@
       <span id="t-planned_desc">3x/4x multiplier, live hotkeys (Super+F11), embedded Anti-Lag Dam, and in-game ASCII OSD are reserved for future builds.</span>
     </footer>
   </div>
+  <div class="gamepad-bar" aria-hidden="true">
+    <span><b class="gp-key">D-Pad</b>Move</span>
+    <span><b class="gp-key">A</b>Select</span>
+    <span><b class="gp-key">B</b>Back</span>
+    <span><b class="gp-key">LB/RB</b>Simple/Expert</span>
+    <span><b class="gp-key">View</b>QAM</span>
+  </div>
+  <script src="modules/core-bridge.js"></script>
   <script src="app.js"></script>
+  <script src="modules/frametime-widget.js"></script>
+  <script src="modules/gamepad.js"></script>
 </body>
 </html>

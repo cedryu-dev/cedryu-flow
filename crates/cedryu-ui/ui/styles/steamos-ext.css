@@ -1,0 +1,139 @@
+/* SPDX-License-Identifier: Apache-2.0 — SteamOS QAM, Diagnostics Widget & Gamepad Layer */
+.btn-qam {
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(236, 243, 255, 0.85);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+.btn-qam:hover { background: rgba(255, 255, 255, 0.11); }
+.btn-qam.active {
+  background: rgba(56, 232, 255, 0.18);
+  border-color: rgba(56, 232, 255, 0.55);
+  color: #8bf3ff;
+}
+
+#widget-stage { display: flex; flex-direction: column; gap: 14px; }
+.widget-card { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.widget-head { align-items: center; gap: 8px; }
+.widget-title-wrap { display: flex; align-items: center; gap: 8px; }
+
+.power-pill {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(52, 211, 153, 0.16);
+  color: #6ee7b7;
+  border: 1px solid rgba(52, 211, 153, 0.32);
+}
+.power-pill.paused {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fcd34d;
+  border-color: rgba(251, 191, 36, 0.32);
+}
+
+.diag-actions { display: flex; gap: 6px; }
+.btn-mini {
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(236, 243, 255, 0.9);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-mini:hover { background: rgba(255, 255, 255, 0.14); }
+
+.ft-stats-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.ft-stat {
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ft-stat span { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: rgba(156, 175, 204, 0.8); }
+.ft-stat strong { font-size: 13px; font-variant-numeric: tabular-nums; }
+.warn-text { color: #ff6b81 !important; }
+
+.ft-canvas-wrap { position: relative; height: 74px; width: 100%; }
+#ft-chart { width: 100%; height: 100%; display: block; }
+
+/* Steam Deck / Quick Access Menu (QAM) compact single-column mode */
+body.mode-qam .shell {
+  max-width: 396px;
+  margin: 0 auto;
+  padding: 10px 10px 56px;
+  gap: 10px;
+}
+body.mode-qam .topbar { flex-direction: column; align-items: stretch; gap: 10px; padding: 12px; }
+body.mode-qam .topbar-actions { justify-content: space-between; flex-wrap: wrap; }
+body.mode-qam .bento-main { grid-template-columns: 1fr !important; gap: 10px; }
+body.mode-qam .hero-stats,
+body.mode-qam .grid-2,
+body.mode-qam .metrics-grid { grid-template-columns: 1fr !important; }
+body.mode-qam .ft-stats-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+body.mode-qam .cmd-card { flex-direction: column; align-items: stretch; gap: 8px; }
+body.mode-qam .planned { display: none; }
+
+@media (max-width: 440px) {
+  .shell { max-width: 100%; padding: 10px 10px 56px; }
+  .bento-main { grid-template-columns: 1fr !important; }
+  .ft-stats-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* SteamOS Gamepad Spatial Focus & Glyph Bar */
+body.gamepad-active :focus-visible,
+body.gamepad-active :focus {
+  outline: 2.5px solid #38e8ff !important;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px rgba(56, 232, 255, 0.2) !important;
+}
+
+.gamepad-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  display: none;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(8, 13, 24, 0.88);
+  border: 1px solid rgba(56, 232, 255, 0.35);
+  backdrop-filter: blur(14px);
+  font-size: 12px;
+  color: rgba(235, 244, 255, 0.92);
+  z-index: 99;
+  pointer-events: none;
+}
+body.gamepad-active .gamepad-bar { display: flex; }
+.gp-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  margin-right: 5px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.14);
+  font-weight: 700;
+  font-size: 11px;
+  color: #8bf3ff;
+}
