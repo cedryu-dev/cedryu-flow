@@ -2,7 +2,7 @@
 # Cedryu Flow CLI launcher (gamescope-ready, single-GPU aware)
 set -euo pipefail
 
-VERSION="0.1.1"
+VERSION="0.2.0"
 CONF_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/cedryu-flow/config.env"
 if [[ -f "$CONF_FILE" ]]; then
   source "$CONF_FILE"
@@ -37,7 +37,8 @@ Options:
       --no-pacer      Disable half-frame pacing (CEDRYU_NO_PACER=1)
       --barrier-v1    Force Vulkan 1.0 vkCmdPipelineBarrier fallback
       --no-gamescope    Bypass gamescope and inject layer directly
-      --compositor-hook Experimental: hook nested gamescope only (0 game injection)
+      --compositor        Hook nested gamescope only (0 game injection; default on desktop)
+      --in-process        Attach layer inside game process (SteamOS Gaming Mode / legacy)
       --debug         Enable layer debug logs (CEDRYU_DEBUG_LAYER=1)
       --panel         Launch desktop control panel (cedryud --open)
   -v, --version       Show version
@@ -50,7 +51,7 @@ Example:
 EOF
 }
 
-HOOK_COMPOSITOR=0
+HOOK_COMPOSITOR="auto"
 GS_EXTRA=()
 GAME_CMD=()
 while [[ $# -gt 0 ]]; do
@@ -65,7 +66,8 @@ while [[ $# -gt 0 ]]; do
     --no-pacer) NO_PACER=1; shift ;;
     --barrier-v1) BARRIER_V1=1; shift ;;
     --no-gamescope) USE_GAMESCOPE=0; shift ;;
-    --compositor-hook) HOOK_COMPOSITOR=1; shift ;;
+    --compositor|--compositor-hook) HOOK_COMPOSITOR=1; shift ;;
+    --in-process) HOOK_COMPOSITOR=0; shift ;;
     --debug) DEBUG=1; shift ;;
     --panel)
       _SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -141,8 +143,8 @@ if [[ "$USE_GAMESCOPE" -eq 1 && -z "$GAMESCOPE_BIN" ]]; then
 fi
 
 if [[ "$USE_GAMESCOPE" -eq 0 ]]; then
-  if [[ "$HOOK_COMPOSITOR" -eq 1 ]]; then
-    echo "[cedryu-run] --compositor-hook requires gamescope." >&2
+  if [[ "$HOOK_COMPOSITOR" == "1" ]]; then
+    echo "[cedryu-run] --compositor requires gamescope." >&2
     exit 1
   fi
   exec env "${GAME_ENV[@]}" "${GAME_CMD[@]}"
@@ -160,7 +162,15 @@ fi
 if [[ -n "$FPS" ]]; then GS_ARGS+=(-r "$FPS"); fi
 GS_ARGS+=("${GS_EXTRA[@]}")
 
-if [[ "$HOOK_COMPOSITOR" -eq 1 ]]; then
+if [[ "$HOOK_COMPOSITOR" == "auto" ]]; then
+  if [[ -n "${GAMESCOPE_WAYLAND_DISPLAY:-}" ]]; then
+    HOOK_COMPOSITOR=0
+  else
+    HOOK_COMPOSITOR=1
+  fi
+fi
+
+if [[ "$HOOK_COMPOSITOR" == "1" ]]; then
   exec env "${LAYER_ENV[@]}" CEDRYU_HOOK_COMPOSITOR=1 \
     "$GAMESCOPE_BIN" "${GS_ARGS[@]}" -- \
     env -u ENABLE_CEDRYU -u CEDRYU_HOOK_COMPOSITOR -u CEDRYU_DEBUG_LAYER \

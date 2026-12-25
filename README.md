@@ -54,13 +54,13 @@ Installs into `~/.local/` (`libcedryu_layer.so`, `cedryu-run`, `cedryu-bench`, a
 
 - **Portable tarball (SteamOS / Arch / Fedora / Ubuntu):**
   ```bash
-  tar -xzf cedryu-flow-0.1.3-linux-x86_64.tar.gz
-  cd cedryu-flow-0.1.3-linux-x86_64
+  tar -xzf cedryu-flow-0.2.0-linux-x86_64.tar.gz
+  cd cedryu-flow-0.2.0-linux-x86_64
   ./install.sh --skip-build
   ```
 - **Debian / Ubuntu / Mint `.deb`:**
   ```bash
-  sudo apt install ./cedryu-flow_0.1.3_amd64.deb
+  sudo apt install ./cedryu-flow_0.2.0_amd64.deb
   ```
 
 Uninstall with `./uninstall.sh` (or `sudo apt remove cedryu-flow`).
@@ -121,8 +121,8 @@ cedryu-run --res 1280x720 --fps 60 --debug -- \
 SteamOS uses an immutable root filesystem. Installing into `~/.local` keeps the Vulkan implicit layer intact across SteamOS updates without touching `/usr`:
 
 ```bash
-tar -xzf cedryu-flow-0.1.3-linux-x86_64.tar.gz
-cd cedryu-flow-0.1.3-linux-x86_64
+tar -xzf cedryu-flow-0.2.0-linux-x86_64.tar.gz
+cd cedryu-flow-0.2.0-linux-x86_64
 ./install.sh
 ```
 
@@ -144,15 +144,16 @@ makepkg -si
 
 ### Debian / Ubuntu (System-Wide `.deb`)
 ```bash
-sudo apt install ./cedryu-flow_0.1.3_amd64.deb
+sudo apt install ./cedryu-flow_0.2.0_amd64.deb
 ```
 *(If upgrading from a user-local `~/.local` install, run `./uninstall.sh` first so only a single `VkLayer_cedryu_flow.json` manifest is registered.)*
 
-### Experimental Compositor-Isolated Mode (`--compositor-hook`)
-For nested desktop Gamescope sessions, `--compositor-hook` attaches `libcedryu_layer.so` exclusively to the `gamescope` process while scrubbing `ENABLE_CEDRYU` and setting `DISABLE_CEDRYU=1` for the game child process:
+### Gamescope Compositor-Isolated Mode (Default on Desktop)
+On nested desktop Gamescope sessions, `cedryu-run` defaults to compositor-isolated mode (`--compositor`), attaching `libcedryu_layer.so` exclusively to `gamescope` while scrubbing `ENABLE_CEDRYU` and setting `DISABLE_CEDRYU=1` on the game process (zero game-process injection). Inside embedded SteamOS Gaming Mode (`GAMESCOPE_WAYLAND_DISPLAY`), it automatically falls back to `--in-process`:
 
 ```bash
-cedryu-run --compositor-hook --res 1280x720 --fps 60 --scale 0.50 -- %command%
+cedryu-run --res 1280x720 --fps 60 --scale 0.50 -- %command%
+# Explicit overrides: --compositor (force nested gamescope isolation) | --in-process (legacy)
 ```
 
 - **Scope & Anti-Cheat Note:** Default mode is an opt-in Vulkan implicit layer (`ENABLE_CEDRYU=1`); do not use with anti-cheat protected multiplayer games. `--compositor-hook` validates zero game-process injection in nested desktop Gamescope (`18.18 MB` VRAM, `0` fallbacks, `30.0 -> 60.0 FPS` on MX330), whereas embedded SteamOS Gaming Mode (DRM/KMS) requires compositor-native integration rather than a `VkSwapchainKHR` layer.

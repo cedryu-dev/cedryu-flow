@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 (() => {
   const token = document.querySelector('meta[name="cedryu-token"]')?.content || "";
-  const version = document.querySelector('meta[name="cedryu-version"]')?.content || "0.1.1";
+  const version = document.querySelector('meta[name="cedryu-version"]')?.content || "0.2.0";
   const headers = token ? { "X-Cedryu-Token": token } : {};
   let strings = {};
   let fpsHistory = [];
