@@ -1,64 +1,111 @@
-# Cedryu Flow (`v0.1.0`)
+# Cedryu Flow
 
-**Ultra-Low-VRAM Out-of-Process Frame Interpolation & Spatial Upscaling Engine Built with Vulkan 1.3**
+**Open-source (`Apache-2.0`), zero-proprietary-DLL, low-VRAM Vulkan compute frame generation layer (`gamescope`-ready).**
 
-`Cedryu Flow` is a clean-room, Apache-2.0 licensed frame generation and upscaling architecture engineered for **4 GB low-VRAM laptops**, **integrated GPUs**, and **Linux / SteamOS Wayland gaming**. By decoupling precomputed hardware-cached bidirectional optical flow (`BiFlowTex`) from a zero-bank-conflict `RGB9E5 [18][19]` LDS synthesis pass, `Cedryu Flow` locks private compute VRAM under **`< 28 MB`** (`18.18 – 18.34 MB` measured at `720p -> 1080p`) while remaining **100% physically isolated** from game process memory.
+Cedryu Flow is a lightweight Vulkan implicit layer written in Rust that provides 2x optical-flow frame generation on Linux with no external proprietary binaries required. It targets constrained GPUs, laptops, and handheld/SteamOS-class environments where memory footprint and predictable frame pacing matter.
 
----
+## Key Engineering Characteristics
 
-## Validated Hardware Benchmarks (`v0.1.0`, `720p -> 1080p` 2x)
+- **Tiny VRAM footprint:** `18.18 MB` private VRAM at `1280×720` (`FlowScale: 0.50`) and `43.53 MB` at `1920×1080`.
+- **Zero-blit native swapchain passthrough (`blit=false`):** Verified directly on `VK_FORMAT_B8G8R8A8_UNORM`, `VK_FORMAT_A2B10G10R10_UNORM_PACK32` (10-bit), and `VK_FORMAT_R16G16B16A16_SFLOAT` (FP16).
+- **Half-frame pacing without feedback loops:** Integrates `cedryu-pacer` (`TriModePacer`) for `MAILBOX` / `IMMEDIATE` workloads while delegating `FIFO` directly to VBlank. Subtracts prior sleep duration so pacing never snowballs into halved framerates.
+- **Vulkan 1.0–1.3 compatibility:** Includes automatic `vkCmdPipelineBarrier` fallback (`cmd_barrier_compat`) when `vkCmdPipelineBarrier2` is unavailable, plus subgroup capability inference for Vulkan 1.0 instances on NVIDIA drivers.
+- **Dual-GPU safe launching:** `cedryu-run` detects multi-GPU Optimus/hybrid setups and locks both `gamescope` and the target app to the same physical GPU to eliminate cross-GPU PCIe copies.
+- **Clean licensing:** Pure `Apache-2.0` — no Steam/Windows DLL extraction required.
 
-| GPU Platform | Active Profile (`FlowScale 0.50` + `NES v3.0`) | New Frame (Pass 1+2) | VBlank Interp (Pass 3) | Private VRAM | Dynamic Edge PSNR / SSIM | Static HUD MAE |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Intel Iris Xe (TGL GT2)** | `IntelXeLowGrf` | `8.86 ms` | **`6.26 ms`** (`122 FPS`) | **`18.34 MB`** | **`35.35 dB` / `0.9902`** (`34.63 dB` Full) | **`0.0000`** |
-| **NVIDIA GeForce MX330 (2 GB)** | `LiteFusedTinyVram` | `8.71 ms` | **`6.91 ms`** (`118 FPS`) | **`18.18 MB`** | **`35.32 dB` / `0.9903`** (`34.66 dB` Full) | **`0.0000`** |
+## Verified Reference Measurements (NVIDIA GeForce MX330, 64-bit GDDR5)
 
-*(Native `720p -> 720p` on NVIDIA MX330 achieves **`2.18 ms`** VBlank synthesis latency / **`187 FPS (38.56 dB PSNR)`** max engine throughput.)*
+Test environment: Linux dual-GPU laptop (NVIDIA GeForce MX330 `10de:1d16` + Intel Iris Xe), `gamescope 3.16.20`, `vkmark 2025.01`, `mpv 0.41.0`, `FlowScale: 0.50`, `NVIDIA (Warp32 / Shuffle Zero-Barrier)` profile.
 
----
+### `cedryu-bench` (1920×1080 → 1920×1080, 43.53 MB VRAM)
 
-## Workspace Architecture
+| Barrier Path | New Frame (Pass 1+2+3) | VBlank Interp (Pass 3) | 2x Avg GPU Cost / Out | Max Throughput |
+| :--- | :---: | :---: | :---: | :---: |
+| `sync2` (default) | `15.912 ms` | `9.428 ms` | `12.670 ms` | `79 FPS` |
+| Barrier v1 (`CEDRYU_FORCE_BARRIER_V1=1`) | `15.827 ms` | `9.424 ms` | `12.625 ms` | `79 FPS` |
 
-```text
-cedryu-flow/
-├── Cargo.toml                  # Pure Rust Edition 2021 Virtual Workspace (Apache-2.0)
-├── docs/ARCHITECTURE.md        # Master Engineering Specification (v0.1.0)
-├── config/                     # Default configuration (cedryuflow.default.toml)
-├── shaders/
-│   ├── common/                 # 64B Push Constants, calibrated HDR soft-knee Oklab & Weber-Fechner Census
-│   ├── lite/                   # Retinal-BiFlow + Hardware BiFlowTex + RGB9E5 [18][19] zero-conflict LDS RCAS
-│   └── deep/                   # 8-Pass DeepQuality pipeline & Neural Extension Slot (NES)
-├── crates/
-│   ├── cedryu-core/            # Vulkan 1.3 compute engine, 6-tier probe, dual rings, VkPipelineCache & cedryu-bench
-│   ├── cedryu-proxy/           # GamescopeNested (WAYLAND_DISPLAY=cedryu-0), PipeWire Window-Cast & DRM Syncobj
-│   ├── cedryu-pacer/           # Tri-Mode Pacer, Asymmetric Dual-Speed VRR & Anti-Lag Watchdog Dam
-│   ├── cedryu-governor/        # Zero-stall EMA GPU load governor
-│   ├── cedryu-ipc/             # 64-Byte Cache-Line Atomic SeqLock SHM, Unix Socket & 4-Tier Adaptive i18n
-│   ├── cedryud/                # <10 MB control-plane daemon & Super+F11 zero-latency toggle
-│   └── cedryu-ui/              # On-demand SteamOS frosted-glass UI (5 offline locales, destroyed on close)
-├── plugins/cedryu-deck/        # BSD-3-Clause SteamOS QAM plugin boundary
-└── tools/                      # Quantitative PSNR/SSIM evaluator & interactive browser visual verifier
-```
+### Real-World Layer Runs (1280×720, 18.18 MB VRAM, `blit=false`)
 
----
+| Workload | Swapchain Format | Present Mode | Result | Fallbacks |
+| :--- | :--- | :--- | :--- | :---: |
+| `vkcube` (16,680-frame soak) | `B8G8R8A8_UNORM` | `FIFO` | `30.0 → 60.0 FPS` | `0` |
+| `vkmark` (`texture:duration=10`) | `R16G16B16A16_SFLOAT` | `MAILBOX` | `94.0–99.4 → 188.1–198.7 FPS` steady (`pace=3.33–3.94 ms`; native no-FG baseline: `841 FPS`) | `0` |
+| `mpv --vo=gpu-next --gpu-api=vulkan` | `A2B10G10R10_UNORM_PACK32` | `FIFO` | `30.0 → 60.0 FPS` (480 frames, hard-cut/crosshair torture clip) | `0` |
 
-## Quick Start
+## Installation
+
+### From Source (user-local, SteamOS-friendly)
 
 ```bash
-# Run all workspace unit tests & build release binaries
-cargo test --workspace
-cargo build --release --workspace
-
-# Launch lightweight control-plane daemon
-./target/release/cedryud
-
-# Run real GPU interpolation benchmark & launch interactive visual inspection UI
-./target/release/cedryu-bench --width 1280 --height 720 --dst-width 1920 --dst-height 1080
-python3 tools/interactive_verify.py
+./install.sh
 ```
 
----
+Installs into `~/.local/` (`libcedryu_layer.so`, `cedryu-run`, `cedryu-bench`, and `~/.local/share/vulkan/implicit_layer.d/VkLayer_cedryu_flow.json`). Add `~/.local/bin` to your `PATH` if needed.
 
-## License & Clean-Room Compliance
+### Prebuilt Release Archives
 
-Licensed under the **Apache License, Version 2.0** (`LICENSE`). See `DISCLAIMER.md`, `THIRD_PARTY_NOTICES.md`, and `OFL.txt` for non-intrusive out-of-process design and third-party open-source attributions.
+- **Portable tarball (SteamOS / Arch / Fedora / Ubuntu):**
+  ```bash
+  tar -xzf cedryu-flow-0.1.0-linux-x86_64.tar.gz
+  cd cedryu-flow-0.1.0-linux-x86_64
+  ./install.sh --skip-build
+  ```
+- **Debian / Ubuntu / Mint `.deb`:**
+  ```bash
+  sudo apt install ./cedryu-flow_0.1.0_amd64.deb
+  ```
+
+Uninstall with `./uninstall.sh` (or `sudo apt remove cedryu-flow`).
+
+## Usage
+
+```bash
+# Gamescope-wrapped 30 -> 60 FPS video test (no Steam required)
+cedryu-run --res 1280x720 --fps 60 -- \
+  mpv --vo=gpu-next --gpu-api=vulkan --loop /path/to/30fps_clip.mp4
+
+# 3D Vulkan benchmark (native FP16)
+cedryu-run --res 1280x720 --fps 60 -- vkmark -s 1280x720 --present-mode fifo
+
+# Steam Launch Options (720p render -> 1080p output)
+cedryu-run --res 1280x720 --out 1920x1080 --fps 60 -- %command%
+
+# Direct layer injection without gamescope
+cedryu-run --no-gamescope --debug -- vkcube
+```
+
+### Environment Variables
+
+| Variable | Effect |
+| :--- | :--- |
+| `ENABLE_CEDRYU=1` | Enables `VK_LAYER_CEDRYU_flow` |
+| `DISABLE_CEDRYU=1` | Force-disables the layer |
+| `CEDRYU_DEBUG_LAYER=1` | Prints swapchain format, pacing, and FPS stats to stderr |
+| `CEDRYU_FLOW_SCALE=<0.25-1.0>` | Optical-flow working resolution scale (default: `0.50`) |
+| `CEDRYU_GPU=auto\|nvidia\|amd\|intel\|VID:DID` | Selects GPU lock policy (auto-locks only on multi-GPU systems) |
+| `CEDRYU_PACE_ALL=1` | Forces half-frame pacing even in `FIFO` mode |
+| `CEDRYU_NO_PACER=1` | Disables software half-frame pacing |
+| `CEDRYU_FORCE_BARRIER_V1=1` | Forces Vulkan 1.0 `vkCmdPipelineBarrier` fallback |
+| `CEDRYU_FLAGS=<bitmask>` | Debug/runtime visualization flags (e.g. `4` for HUD mask overlay) |
+
+## Reproducible HUD & Hard-Cut Torture Test
+
+```bash
+ffmpeg -y -f lavfi -i "testsrc2=size=1280x720:rate=30:duration=15" \
+  -vf "scroll=h=0.015,negate=enable='gt(mod(t,4),2)',drawbox=x=40:y=40:w=240:h=48:color=black@0.85:t=fill,drawbox=x=40:y=40:w=240:h=48:color=white:t=2,drawbox=x=639:y=340:w=2:h=40:color=lime:t=fill,drawbox=x=620:y=359:w=40:h=2:color=lime:t=fill" \
+  -c:v libx264 -pix_fmt yuv420p /tmp/cedryu_torture.mp4
+
+cedryu-run --res 1280x720 --fps 60 --debug -- \
+  mpv --vo=gpu-next --gpu-api=vulkan --loop /tmp/cedryu_torture.mp4
+```
+
+## Known Limitations & Call for Testers
+
+- **Hardware validation scope:** All numbers above were measured on an NVIDIA GeForce MX330 + Intel Iris Xe dual-GPU system. **AMD RADV / Steam Deck (800p) and Intel Arc test reports are actively welcome** — the AMD Wave32/Wave64 and Intel Xe shader profiles are implemented and ready for hardware verification.
+- **Vulkan 1.0 validation warnings:** While synchronization barriers report zero validation errors, Vulkan 1.0 applications using the NVIDIA Warp32 profile trigger SPIR-V subgroup capability validation messages (modern Vulkan 1.1–1.3 games and DXVK/VKD3D are unaffected).
+- **High-frequency repeating geometry:** Thin repeating edges (such as fast-rotating gear teeth) at `FlowScale: 0.50` can soften under large inter-frame displacement.
+- **Experimental Decky plugin:** `plugins/cedryu-deck` is currently an early stub placeholder and is not yet part of the `v0.1.0` runtime release.
+
+## License
+
+Licensed under **Apache-2.0**. See `LICENSE`, `THIRD_PARTY_NOTICES.md`, and `DISCLAIMER.md`.
