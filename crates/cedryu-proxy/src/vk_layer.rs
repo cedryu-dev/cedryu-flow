@@ -218,6 +218,22 @@ unsafe fn dispatch_key<T: Copy>(handle: T) -> usize {
     ptr_to_ptr as usize
 }
 
+fn process_is_gamescope() -> bool {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(name) = exe.file_name().and_then(|s| s.to_str()) {
+            if matches!(name, "gamescope" | "gamescope-wl") {
+                return true;
+            }
+        }
+    }
+    if let Ok(comm) = std::fs::read_to_string("/proc/self/comm") {
+        if matches!(comm.trim(), "gamescope" | "gamescope-wl") {
+            return true;
+        }
+    }
+    false
+}
+
 fn layer_enabled_for_process() -> bool {
     if std::env::var("DISABLE_CEDRYU").as_deref() == Ok("1") {
         return false;
@@ -225,11 +241,14 @@ fn layer_enabled_for_process() -> bool {
     if std::env::var("ENABLE_CEDRYU").as_deref() != Ok("1") {
         return false;
     }
+    if std::env::var("CEDRYU_HOOK_COMPOSITOR").as_deref() == Ok("1") {
+        return process_is_gamescope();
+    }
+    if process_is_gamescope() {
+        return false;
+    }
     if let Ok(comm) = std::fs::read_to_string("/proc/self/comm") {
-        if matches!(
-            comm.trim(),
-            "gamescope" | "gamescope-wl" | "mangoapp" | "steamwebhelper" | "vulkaninfo"
-        ) {
+        if matches!(comm.trim(), "mangoapp" | "steamwebhelper" | "vulkaninfo") {
             return false;
         }
     }
@@ -632,7 +651,12 @@ pub unsafe extern "system" fn cedryu_CreateInstance(
         },
     );
     if debug_log() && layer_enabled_for_process() {
-        eprintln!("[cedryu-layer] Hooked VkInstance (gamescope-ready)");
+        let mode_tag = if std::env::var("CEDRYU_HOOK_COMPOSITOR").as_deref() == Ok("1") {
+            "compositor-isolated: gamescope"
+        } else {
+            "gamescope-ready"
+        };
+        eprintln!("[cedryu-layer] Hooked VkInstance ({mode_tag})");
     }
     vk::Result::SUCCESS
 }

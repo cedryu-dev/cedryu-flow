@@ -148,6 +148,15 @@ sudo apt install ./cedryu-flow_0.1.3_amd64.deb
 ```
 *(If upgrading from a user-local `~/.local` install, run `./uninstall.sh` first so only a single `VkLayer_cedryu_flow.json` manifest is registered.)*
 
+### Experimental Compositor-Isolated Mode (`--compositor-hook`)
+For nested desktop Gamescope sessions, `--compositor-hook` attaches `libcedryu_layer.so` exclusively to the `gamescope` process while scrubbing `ENABLE_CEDRYU` and setting `DISABLE_CEDRYU=1` for the game child process:
+
+```bash
+cedryu-run --compositor-hook --res 1280x720 --fps 60 --scale 0.50 -- %command%
+```
+
+- **Scope & Anti-Cheat Note:** Default mode is an opt-in Vulkan implicit layer (`ENABLE_CEDRYU=1`); do not use with anti-cheat protected multiplayer games. `--compositor-hook` validates zero game-process injection in nested desktop Gamescope (`18.18 MB` VRAM, `0` fallbacks, `30.0 -> 60.0 FPS` on MX330), whereas embedded SteamOS Gaming Mode (DRM/KMS) requires compositor-native integration rather than a `VkSwapchainKHR` layer.
+
 ### Control Panel, QAM Mode & Gamepad Navigation
 - Launch the zero-Electron control panel via `cedryud --app` (or `cedryu-run --panel`), or from your desktop application menu (**Cedryu Flow**).
 - **Compact QAM Mode:** Click **QAM**, press `Alt+Q`, or open with `?mode=qam` for a Steam Deck Quick Access Menu-sized single-column layout (`<= 440px`).

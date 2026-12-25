@@ -36,7 +36,8 @@ Options:
       --pace-all      Force half-frame pacing in all present modes (CEDRYU_PACE_ALL=1)
       --no-pacer      Disable half-frame pacing (CEDRYU_NO_PACER=1)
       --barrier-v1    Force Vulkan 1.0 vkCmdPipelineBarrier fallback
-      --no-gamescope  Bypass gamescope and inject layer directly
+      --no-gamescope    Bypass gamescope and inject layer directly
+      --compositor-hook Experimental: hook nested gamescope only (0 game injection)
       --debug         Enable layer debug logs (CEDRYU_DEBUG_LAYER=1)
       --panel         Launch desktop control panel (cedryud --open)
   -v, --version       Show version
@@ -49,6 +50,7 @@ Example:
 EOF
 }
 
+HOOK_COMPOSITOR=0
 GS_EXTRA=()
 GAME_CMD=()
 while [[ $# -gt 0 ]]; do
@@ -63,6 +65,7 @@ while [[ $# -gt 0 ]]; do
     --no-pacer) NO_PACER=1; shift ;;
     --barrier-v1) BARRIER_V1=1; shift ;;
     --no-gamescope) USE_GAMESCOPE=0; shift ;;
+    --compositor-hook) HOOK_COMPOSITOR=1; shift ;;
     --debug) DEBUG=1; shift ;;
     --panel)
       _SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -109,25 +112,27 @@ elif [[ "$GPU_COUNT" -gt 1 ]]; then
   if [[ -z "$GPU_ID" ]]; then GPU_ID="$(printf '%s\n' "$ALL_IDS" | grep -i '^8086:' | head -n1 || true)"; fi
 fi
 
-GAME_ENV=(ENABLE_CEDRYU=1)
-if [[ "$DEBUG" -eq 1 ]]; then GAME_ENV+=(CEDRYU_DEBUG_LAYER=1); fi
-if [[ "$PACE_ALL" -eq 1 ]]; then GAME_ENV+=(CEDRYU_PACE_ALL=1); fi
-if [[ "$NO_PACER" -eq 1 ]]; then GAME_ENV+=(CEDRYU_NO_PACER=1); fi
-if [[ "$BARRIER_V1" -eq 1 ]]; then GAME_ENV+=(CEDRYU_FORCE_BARRIER_V1=1); fi
-if [[ -n "$FLAGS" ]]; then GAME_ENV+=(CEDRYU_FLAGS="$FLAGS"); fi
-if [[ -n "$FLOW_SCALE" ]]; then GAME_ENV+=(CEDRYU_FLOW_SCALE="$FLOW_SCALE"); fi
-if [[ -n "$SHARPNESS" ]]; then GAME_ENV+=(CEDRYU_SHARPNESS="$SHARPNESS"); fi
-if [[ "$BYPASS" -eq 1 ]]; then GAME_ENV+=(CEDRYU_BYPASS=1); fi
+LAYER_ENV=(ENABLE_CEDRYU=1)
+if [[ "$DEBUG" -eq 1 ]]; then LAYER_ENV+=(CEDRYU_DEBUG_LAYER=1); fi
+if [[ "$PACE_ALL" -eq 1 ]]; then LAYER_ENV+=(CEDRYU_PACE_ALL=1); fi
+if [[ "$NO_PACER" -eq 1 ]]; then LAYER_ENV+=(CEDRYU_NO_PACER=1); fi
+if [[ "$BARRIER_V1" -eq 1 ]]; then LAYER_ENV+=(CEDRYU_FORCE_BARRIER_V1=1); fi
+if [[ -n "$FLAGS" ]]; then LAYER_ENV+=(CEDRYU_FLAGS="$FLAGS"); fi
+if [[ -n "$FLOW_SCALE" ]]; then LAYER_ENV+=(CEDRYU_FLOW_SCALE="$FLOW_SCALE"); fi
+if [[ -n "$SHARPNESS" ]]; then LAYER_ENV+=(CEDRYU_SHARPNESS="$SHARPNESS"); fi
+if [[ "$BYPASS" -eq 1 ]]; then LAYER_ENV+=(CEDRYU_BYPASS=1); fi
 
+GPU_ENV=()
 if [[ -n "$GPU_ID" ]]; then
-  GAME_ENV+=(MESA_VK_DEVICE_SELECT="${GPU_ID}!")
+  GPU_ENV+=(MESA_VK_DEVICE_SELECT="${GPU_ID}!")
   if [[ "${GPU_ID,,}" == 10de:* ]]; then
-    GAME_ENV+=(__NV_PRIME_RENDER_OFFLOAD=1 __VK_LAYER_NV_optimus=NVIDIA_only)
+    GPU_ENV+=(__NV_PRIME_RENDER_OFFLOAD=1 __VK_LAYER_NV_optimus=NVIDIA_only)
   fi
   if [[ "$DEBUG" -eq 1 ]]; then
     echo "[cedryu-run] Locked GPU: $GPU_ID (mode=$PREFER_GPU, detected=$GPU_COUNT)" >&2
   fi
 fi
+GAME_ENV=("${LAYER_ENV[@]}" "${GPU_ENV[@]}")
 
 GAMESCOPE_BIN="$(command -v gamescope 2>/dev/null || { [[ -x /usr/games/gamescope ]] && echo /usr/games/gamescope; } || true)"
 if [[ "$USE_GAMESCOPE" -eq 1 && -z "$GAMESCOPE_BIN" ]]; then
@@ -136,6 +141,10 @@ if [[ "$USE_GAMESCOPE" -eq 1 && -z "$GAMESCOPE_BIN" ]]; then
 fi
 
 if [[ "$USE_GAMESCOPE" -eq 0 ]]; then
+  if [[ "$HOOK_COMPOSITOR" -eq 1 ]]; then
+    echo "[cedryu-run] --compositor-hook requires gamescope." >&2
+    exit 1
+  fi
   exec env "${GAME_ENV[@]}" "${GAME_CMD[@]}"
 fi
 
@@ -150,5 +159,14 @@ if [[ -n "$OUT" ]]; then
 fi
 if [[ -n "$FPS" ]]; then GS_ARGS+=(-r "$FPS"); fi
 GS_ARGS+=("${GS_EXTRA[@]}")
+
+if [[ "$HOOK_COMPOSITOR" -eq 1 ]]; then
+  exec env "${LAYER_ENV[@]}" CEDRYU_HOOK_COMPOSITOR=1 \
+    "$GAMESCOPE_BIN" "${GS_ARGS[@]}" -- \
+    env -u ENABLE_CEDRYU -u CEDRYU_HOOK_COMPOSITOR -u CEDRYU_DEBUG_LAYER \
+        -u CEDRYU_PACE_ALL -u CEDRYU_NO_PACER -u CEDRYU_FORCE_BARRIER_V1 \
+        -u CEDRYU_FLAGS -u CEDRYU_FLOW_SCALE -u CEDRYU_SHARPNESS -u CEDRYU_BYPASS \
+        DISABLE_CEDRYU=1 "${GPU_ENV[@]}" "${GAME_CMD[@]}"
+fi
 
 exec "$GAMESCOPE_BIN" "${GS_ARGS[@]}" -- env "${GAME_ENV[@]}" "${GAME_CMD[@]}"
