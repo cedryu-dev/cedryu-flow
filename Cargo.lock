@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "cedryu-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ash",
  "bytemuck",
@@ -41,11 +41,11 @@ dependencies = [
 
 [[package]]
 name = "cedryu-governor"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "cedryu-ipc"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "serde",
@@ -53,11 +53,11 @@ dependencies = [
 
 [[package]]
 name = "cedryu-pacer"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "cedryu-proxy"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ash",
  "cedryu-core",
@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "cedryud"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cedryu-core",
  "cedryu-ipc",

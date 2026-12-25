@@ -2,7 +2,7 @@
 # Cedryu Flow CLI launcher (gamescope-ready, single-GPU aware)
 set -euo pipefail
 
-VERSION="0.2.0"
+VERSION="0.2.1"
 CONF_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/cedryu-flow/config.env"
 if [[ -f "$CONF_FILE" ]]; then
   source "$CONF_FILE"
@@ -33,8 +33,8 @@ Options:
       --gpu MODE      GPU preference: auto | nvidia | amd | intel | VID:DID (default: auto)
       --scale F       Optical-flow scale 0.25-1.0 (default: 0.50)
       --flags N       Pass CEDRYU_FLAGS debug/runtime bitmask
-      --pace-all      Force half-frame pacing in all present modes (CEDRYU_PACE_ALL=1)
-      --no-pacer      Disable half-frame pacing (CEDRYU_NO_PACER=1)
+      --pace-all      Force half-frame pacing in all present modes (default in --compositor)
+      --no-pacer      Disable half-frame pacing (overrides --compositor default)
       --barrier-v1    Force Vulkan 1.0 vkCmdPipelineBarrier fallback
       --no-gamescope    Bypass gamescope and inject layer directly
       --compositor        Hook nested gamescope only (0 game injection; default on desktop)
@@ -171,6 +171,11 @@ if [[ "$HOOK_COMPOSITOR" == "auto" ]]; then
 fi
 
 if [[ "$HOOK_COMPOSITOR" == "1" ]]; then
+  # Auto-enable half-frame pacing in nested compositor FIFO mode
+  if [[ "${NO_PACER:-0}" != "1" && "${CEDRYU_NO_PACER:-0}" != "1" && "${CEDRYU_PACE_ALL:-}" != "0" ]]; then
+    PACE_ALL=1
+    export CEDRYU_PACE_ALL=1
+  fi
   exec env "${LAYER_ENV[@]}" CEDRYU_HOOK_COMPOSITOR=1 \
     "$GAMESCOPE_BIN" "${GS_ARGS[@]}" -- \
     env -u ENABLE_CEDRYU -u CEDRYU_HOOK_COMPOSITOR -u CEDRYU_DEBUG_LAYER \

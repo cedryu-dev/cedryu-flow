@@ -2,7 +2,7 @@
 (() => {
   const CAP = 120;
   const token = document.querySelector('meta[name="cedryu-token"]')?.content || "";
-  const version = document.querySelector('meta[name="cedryu-version"]')?.content || "0.2.0";
+  const version = document.querySelector('meta[name="cedryu-version"]')?.content || "0.2.1";
   const headers = token ? { "X-Cedryu-Token": token } : {};
 
   // Zero-GC fixed ring buffer
