@@ -54,13 +54,13 @@ Installs into `~/.local/` (`libcedryu_layer.so`, `cedryu-run`, `cedryu-bench`, a
 
 - **Portable tarball (SteamOS / Arch / Fedora / Ubuntu):**
   ```bash
-  tar -xzf cedryu-flow-0.1.2-linux-x86_64.tar.gz
-  cd cedryu-flow-0.1.2-linux-x86_64
+  tar -xzf cedryu-flow-0.1.3-linux-x86_64.tar.gz
+  cd cedryu-flow-0.1.3-linux-x86_64
   ./install.sh --skip-build
   ```
 - **Debian / Ubuntu / Mint `.deb`:**
   ```bash
-  sudo apt install ./cedryu-flow_0.1.2_amd64.deb
+  sudo apt install ./cedryu-flow_0.1.3_amd64.deb
   ```
 
 Uninstall with `./uninstall.sh` (or `sudo apt remove cedryu-flow`).
@@ -121,8 +121,8 @@ cedryu-run --res 1280x720 --fps 60 --debug -- \
 SteamOS uses an immutable root filesystem. Installing into `~/.local` keeps the Vulkan implicit layer intact across SteamOS updates without touching `/usr`:
 
 ```bash
-tar -xzf cedryu-flow-0.1.2-linux-x86_64.tar.gz
-cd cedryu-flow-0.1.2-linux-x86_64
+tar -xzf cedryu-flow-0.1.3-linux-x86_64.tar.gz
+cd cedryu-flow-0.1.3-linux-x86_64
 ./install.sh
 ```
 
@@ -144,7 +144,7 @@ makepkg -si
 
 ### Debian / Ubuntu (System-Wide `.deb`)
 ```bash
-sudo apt install ./cedryu-flow_0.1.2_amd64.deb
+sudo apt install ./cedryu-flow_0.1.3_amd64.deb
 ```
 *(If upgrading from a user-local `~/.local` install, run `./uninstall.sh` first so only a single `VkLayer_cedryu_flow.json` manifest is registered.)*
 
