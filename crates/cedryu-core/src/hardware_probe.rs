@@ -54,7 +54,7 @@ pub fn select_engine_profile(inp: &HardwareProbeInput) -> EngineCapabilities {
         return EngineCapabilities {
             profile: EngineProfile::SteamDeckHandheld,
             compute_ring_slots: 3,
-            flow_scale: 0.45,
+            flow_scale: 0.50,
             private_vram_cap_mb: 28,
             use_async_compute_queue: inp.has_dedicated_async_compute,
             use_subgroup_shuffle: inp.has_subgroup_shuffle,
@@ -67,7 +67,7 @@ pub fn select_engine_profile(inp: &HardwareProbeInput) -> EngineCapabilities {
         return EngineCapabilities {
             profile: EngineProfile::IntelXeLowGrf,
             compute_ring_slots: 2,
-            flow_scale: 0.40,
+            flow_scale: 0.50,
             private_vram_cap_mb: 20,
             use_async_compute_queue: false,
             use_subgroup_shuffle: false,
@@ -79,7 +79,7 @@ pub fn select_engine_profile(inp: &HardwareProbeInput) -> EngineCapabilities {
         return EngineCapabilities {
             profile: EngineProfile::LiteFusedTinyVram,
             compute_ring_slots: 2,
-            flow_scale: 0.40,
+            flow_scale: 0.50,
             private_vram_cap_mb: 28,
             use_async_compute_queue: inp.has_dedicated_async_compute && !is_pascal_or_older,
             use_subgroup_shuffle: inp.has_subgroup_shuffle && inp.subgroup_size == 32,
@@ -101,7 +101,7 @@ pub fn select_engine_profile(inp: &HardwareProbeInput) -> EngineCapabilities {
         return EngineCapabilities {
             profile: EngineProfile::SteamMachine4K60,
             compute_ring_slots: 3,
-            flow_scale: 0.40,
+            flow_scale: 0.50,
             private_vram_cap_mb: 85,
             use_async_compute_queue: inp.has_dedicated_async_compute,
             use_subgroup_shuffle: inp.has_subgroup_shuffle,
@@ -111,7 +111,7 @@ pub fn select_engine_profile(inp: &HardwareProbeInput) -> EngineCapabilities {
     EngineCapabilities {
         profile: EngineProfile::LiteFused,
         compute_ring_slots: 3,
-        flow_scale: 0.45,
+        flow_scale: 0.50,
         private_vram_cap_mb: 40,
         use_async_compute_queue: inp.has_dedicated_async_compute && inp.has_fast_fp16,
         use_subgroup_shuffle: inp.has_subgroup_shuffle,

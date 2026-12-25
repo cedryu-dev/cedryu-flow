@@ -36,7 +36,7 @@ float patch_cost_bwd_5tap(ivec2 p, vec2 v, ivec2 lim, vec2 inv_flow, vec3 lc_cen
                          fetch_u(u_PrevFeatTex, q + ivec2( 0,-1), lim));
     vec3 lp = textureLod(u_PrevFeatUnormTex, clamp((vec2(p) + v + 0.5) * inv_flow, vec2(0.0), vec2(1.0)), 0.0).rgb;
     float sub_err = dot(abs(lc_center - lp), vec3(0.50, 0.25, 0.25));
-    return c * (1.0 / 6.0) + sub_err * 0.25;
+    return c * (1.0 / 6.0) + sub_err * 0.28;
 }
 
 float patch_cost_fwd_5tap(ivec2 p0, vec2 v, ivec2 lim, vec2 inv_flow, vec3 lp_center) {
@@ -53,7 +53,7 @@ float patch_cost_fwd_5tap(ivec2 p0, vec2 v, ivec2 lim, vec2 inv_flow, vec3 lp_ce
                          fetch_u(u_CurrFeatTex, q1 + ivec2( 0,-1), lim));
     vec3 lc = textureLod(u_CurrFeatUnormTex, clamp((vec2(p0) - v + 0.5) * inv_flow, vec2(0.0), vec2(1.0)), 0.0).rgb;
     float sub_err = dot(abs(lp_center - lc), vec3(0.50, 0.25, 0.25));
-    return c * (1.0 / 6.0) + sub_err * 0.25;
+    return c * (1.0 / 6.0) + sub_err * 0.28;
 }
 
 void main() {
@@ -86,12 +86,12 @@ void main() {
     vec2 loc_min = min(min(s_v[ym][lx].xy, s_v[yp][lx].xy), min(s_v[ly][xm].xy, s_v[ly][xp].xy));
     vec2 loc_max = max(max(s_v[ym][lx].xy, s_v[yp][lx].xy), max(s_v[ly][xm].xy, s_v[ly][xp].xy));
     float loc_spread = max(loc_max.x - loc_min.x, loc_max.y - loc_min.y);
-    bool magno_converged = is_hud || (best_cost1 < 0.0045 && loc_spread < 0.25 && best_conf1 > 0.78);
+    bool magno_converged = is_hud || (best_cost1 < 0.0042 && loc_spread < 0.22 && best_conf1 > 0.80);
 
     const ivec2 offs[12] = ivec2[12](
-        ivec2( 6,  0), ivec2(-6,  0), ivec2( 0,  6), ivec2( 0, -6),
-        ivec2( 6,  6), ivec2(-6,  6), ivec2( 6, -6), ivec2(-6, -6),
-        ivec2(15,  0), ivec2(-15, 0), ivec2( 0, 15), ivec2( 0,-15)
+        ivec2( 8,  0), ivec2(-8,  0), ivec2( 0,  8), ivec2( 0, -8),
+        ivec2( 7,  7), ivec2(-7,  7), ivec2( 7, -7), ivec2(-7, -7),
+        ivec2(19,  0), ivec2(-19, 0), ivec2( 0, 19), ivec2( 0,-19)
     );
 
     if (!magno_converged) {
@@ -106,24 +106,46 @@ void main() {
             nb_fds[k] = nfd;
             vec3 nlab = textureLod(u_CurrFeatUnormTex, (vec2(np) + 0.5) * inv_flow, 0.0).rgb;
             vec3 dc = lab_c - nlab;
-            float cw = exp2(-dot(dc, dc) * 65.0) * (nfd.z * nfd.z);
+            float cw = exp2(-dot(dc, dc) * 68.0) * (nfd.z * nfd.z);
             guide_sum += nfd.xy * cw;
             guide_w   += cw;
         }
         vec2 v_guide = (guide_w > 1e-4) ? (guide_sum / guide_w) : best_v1;
 
-        float self_score = best_cost1 + 0.0022 * min(length(best_v1 - v_guide), 16.0);
-        if (best_cost1 > 0.008 || length(best_v1 - v_guide) > 1.1) {
+        bool adopted_nb = false;
+        float self_score = best_cost1 + 0.0020 * min(length(best_v1 - v_guide), 18.0);
+        if (best_cost1 > 0.0075 || length(best_v1 - v_guide) > 1.2) {
             for (int k = 0; k < 12; ++k) {
                 vec2 cv = nb_fds[k].xy;
                 if (dot(cv - best_v1, cv - best_v1) < 0.20) continue;
                 float c = patch_cost_bwd_5tap(gid, cv, flow_size, inv_flow, lab_c);
-                float sc = c + 0.0022 * min(length(cv - v_guide), 16.0);
-                if (sc + 0.0012 < self_score) {
+                float sc = c + 0.0020 * min(length(cv - v_guide), 18.0);
+                if (sc + 0.0010 < self_score) {
                     self_score = sc;
                     best_cost1 = c;
                     best_v1    = cv;
                     best_conf1 = max(best_conf1, nb_fds[k].z * 0.92);
+                    adopted_nb = true;
+                }
+            }
+        }
+
+        if (adopted_nb && best_cost1 < 0.024) {
+            vec2 p_uv = clamp((vec2(gid) + best_v1 + 0.5) * inv_flow, vec2(0.0), vec2(1.0));
+            float p_c  = textureLod(u_PrevFeatUnormTex, p_uv, 0.0).r;
+            float p_rx = textureLod(u_PrevFeatUnormTex, clamp(p_uv + vec2(inv_flow.x, 0.0), vec2(0.0), vec2(1.0)), 0.0).r;
+            float p_lx = textureLod(u_PrevFeatUnormTex, clamp(p_uv - vec2(inv_flow.x, 0.0), vec2(0.0), vec2(1.0)), 0.0).r;
+            float p_uy = textureLod(u_PrevFeatUnormTex, clamp(p_uv + vec2(0.0, inv_flow.y), vec2(0.0), vec2(1.0)), 0.0).r;
+            float p_dy = textureLod(u_PrevFeatUnormTex, clamp(p_uv - vec2(0.0, inv_flow.y), vec2(0.0), vec2(1.0)), 0.0).r;
+            vec2 g = 0.5 * vec2(p_rx - p_lx, p_uy - p_dy);
+            float g2 = dot(g, g);
+            if (g2 > 1e-4) {
+                vec2 dv = clamp((lab_c.r - p_c) * g / (g2 + 0.004), vec2(-0.60), vec2(0.60));
+                vec2 cand_v1 = best_v1 + dv;
+                float c_sub = patch_cost_bwd_5tap(gid, cand_v1, flow_size, inv_flow, lab_c);
+                if (c_sub <= best_cost1) {
+                    best_v1 = cand_v1;
+                    best_cost1 = c_sub;
                 }
             }
         }
@@ -172,10 +194,10 @@ void main() {
             }
         }
 
-        if (best_cost0 > 0.009) {
+        if (best_cost0 > 0.0085) {
             const ivec2 fwd_offs[8] = ivec2[8](
-                ivec2( 7,  0), ivec2(-7,  0), ivec2( 0,  7), ivec2( 0, -7),
-                ivec2(14,  0), ivec2(-14, 0), ivec2( 0, 14), ivec2( 0,-14)
+                ivec2( 9,  0), ivec2(-9,  0), ivec2( 0,  9), ivec2( 0, -9),
+                ivec2(18,  0), ivec2(-18, 0), ivec2( 0, 18), ivec2( 0,-18)
             );
             if (dot(best_v0, best_v0) > 0.16) {
                 float c_zero = patch_cost_fwd_5tap(gid, vec2(0.0), flow_size, inv_flow, lab_p) + 0.0004;

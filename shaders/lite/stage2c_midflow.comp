@@ -21,8 +21,12 @@ vec2 sample_v0(vec2 pos_px, vec2 inv_flow) {
     return textureLod(u_BiFlowTex, clamp((pos_px + 0.5) * inv_flow, vec2(0.0), vec2(1.0)), 0.0).zw;
 }
 
+float luma_of(vec3 c) {
+    return dot(c, vec3(0.299, 0.587, 0.114));
+}
+
 float luma_err2(vec3 d) {
-    float ld = dot(d, vec3(0.299, 0.587, 0.114));
+    float ld = luma_of(d);
     return dot(d, d) * 0.55 + ld * ld * 1.35;
 }
 
@@ -44,7 +48,7 @@ void main() {
     }
 
     vec2 fov_d = (uv - vec2(0.5)) * vec2(1.0, 0.85);
-    bool in_fovea = (dot(fov_d, fov_d) < 0.22);
+    bool in_fovea = (dot(fov_d, fov_d) < 0.24);
 
     vec4 self_bi = texelFetch(u_BiFlowTex, gid, 0);
     float raw_conf1 = texelFetch(u_RefinedFlowTex, gid, 0).z;
@@ -66,18 +70,18 @@ void main() {
     float best_ec = length(f1_end - best_v);
     float best_ep = length(f0_end - best_v);
 
-    if (best_err2 < 0.0006 && max(best_ec, best_ep) < 0.35 && best_conf > 0.72) {
+    if (best_err2 < 0.00045 && max(best_ec, best_ep) < 0.30 && best_conf > 0.76) {
         imageStore(u_MidFlowOut, gid, vec4(best_v, best_conf, 0.0));
         return;
     }
 
     float best_score = best_err2
-                     + 0.0030 * min(min(best_ec, best_ep), 10.0)
-                     + 0.0014 * min(max(best_ec, best_ep), 10.0);
+                     + 0.0028 * min(min(best_ec, best_ep), 12.0)
+                     + 0.0013 * min(max(best_ec, best_ep), 12.0);
 
-#define EVAL_BI_CAND(CV_EXPR) { \
+#define EVAL_BI_CAND(CV_EXPR, MIN_DELTA2) { \
     vec2 cv = (CV_EXPR); \
-    if (dot(cv - best_v, cv - best_v) >= 0.09) { \
+    if (dot(cv - best_v, cv - best_v) >= (MIN_DELTA2)) { \
         vec2 up = uv + cv * inv_flow * a; \
         vec2 uc = uv - cv * inv_flow * (1.0 - a); \
         if (all(greaterThanEqual(up, vec2(0.0))) && all(lessThanEqual(up, vec2(1.0))) && \
@@ -88,7 +92,7 @@ void main() {
                 vec2 fp_e = sample_v0(pos_f + cv * a, inv_flow); \
                 float ec = length(fc_e - cv); \
                 float ep = length(fp_e - cv); \
-                float sc = e2 + 0.0030 * min(min(ec, ep), 10.0) + 0.0014 * min(max(ec, ep), 10.0); \
+                float sc = e2 + 0.0028 * min(min(ec, ep), 12.0) + 0.0013 * min(max(ec, ep), 12.0); \
                 if (sc < best_score) { \
                     best_score = sc; best_err2 = e2; best_v = cv; \
                     best_ec = ec; best_ep = ep; \
@@ -98,37 +102,56 @@ void main() {
     } \
 }
 
-    EVAL_BI_CAND(self_bi.xy)
-    EVAL_BI_CAND(self_bi.zw)
+    EVAL_BI_CAND(self_bi.xy, 0.06)
+    EVAL_BI_CAND(self_bi.zw, 0.06)
 
     vec2 pull_c1 = sample_v1(pos_f - self_bi.xy * (1.0 - a), inv_flow);
     vec2 pull_p1 = sample_v0(pos_f + self_bi.zw * a, inv_flow);
-    EVAL_BI_CAND(pull_c1)
-    EVAL_BI_CAND(pull_p1)
+    EVAL_BI_CAND(pull_c1, 0.06)
+    EVAL_BI_CAND(pull_p1, 0.06)
 
     vec2 pull_c2 = sample_v1(pos_f - pull_c1 * (1.0 - a), inv_flow);
     vec2 pull_p2 = sample_v0(pos_f + pull_p1 * a, inv_flow);
-    EVAL_BI_CAND(pull_c2)
-    EVAL_BI_CAND(pull_p2)
+    EVAL_BI_CAND(pull_c2, 0.06)
+    EVAL_BI_CAND(pull_p2, 0.06)
 
-    if (best_err2 > 0.0012 || min(best_ec, best_ep) > 0.65) {
-        const ivec2 inner_r[4] = ivec2[4](ivec2(4, 0), ivec2(-4, 0), ivec2(0, 4), ivec2(0, -4));
+    if (best_err2 > 0.0010 || min(best_ec, best_ep) > 0.60) {
+        const ivec2 inner_r[4] = ivec2[4](ivec2(5, 0), ivec2(-5, 0), ivec2(0, 5), ivec2(0, -5));
         for (int k = 0; k < 4; ++k) {
             vec4 nb = texelFetch(u_BiFlowTex, clamp(gid + inner_r[k], ivec2(0), flow_size - 1), 0);
-            EVAL_BI_CAND(nb.xy)
-            EVAL_BI_CAND(nb.zw)
+            EVAL_BI_CAND(nb.xy, 0.06)
+            EVAL_BI_CAND(nb.zw, 0.06)
         }
     }
 
-    if ((in_fovea && (best_err2 > 0.0016 || min(best_ec, best_ep) > 0.85)) || best_err2 > 0.016) {
+    if ((in_fovea && (best_err2 > 0.0014 || min(best_ec, best_ep) > 0.80)) || best_err2 > 0.014) {
         const ivec2 outer_r[8] = ivec2[8](
-            ivec2( 6,  6), ivec2(-6,  6), ivec2( 6, -6), ivec2(-6, -6),
-            ivec2(11,  0), ivec2(-11, 0), ivec2( 0, 11), ivec2( 0,-11)
+            ivec2( 8,  8), ivec2(-8,  8), ivec2( 8, -8), ivec2(-8, -8),
+            ivec2(14,  0), ivec2(-14, 0), ivec2( 0, 14), ivec2( 0,-14)
         );
         for (int k = 0; k < 8; ++k) {
             vec4 nb = texelFetch(u_BiFlowTex, clamp(gid + outer_r[k], ivec2(0), flow_size - 1), 0);
-            EVAL_BI_CAND(nb.xy)
-            EVAL_BI_CAND(nb.zw)
+            EVAL_BI_CAND(nb.xy, 0.06)
+            EVAL_BI_CAND(nb.zw, 0.06)
+        }
+    }
+
+    // Coherent Symmetric Midpoint Subpixel Micro-LK (+/- 0.45 flow px)
+    if (best_err2 > 0.00035 && min(best_ec, best_ep) < 0.90) {
+        vec2 up_m = clamp(uv + best_v * inv_flow * a, vec2(0.0), vec2(1.0));
+        vec2 uc_m = clamp(uv - best_v * inv_flow * (1.0 - a), vec2(0.0), vec2(1.0));
+        float it = luma_of(texture(u_PrevSrc, up_m).rgb) - luma_of(texture(u_CurrSrc, uc_m).rgb);
+        vec2 dx = vec2(inv_flow.x, 0.0);
+        vec2 dy = vec2(0.0, inv_flow.y);
+        float gx_p = luma_of(texture(u_PrevSrc, clamp(up_m + dx, 0.0, 1.0)).rgb) - luma_of(texture(u_PrevSrc, clamp(up_m - dx, 0.0, 1.0)).rgb);
+        float gx_c = luma_of(texture(u_CurrSrc, clamp(uc_m + dx, 0.0, 1.0)).rgb) - luma_of(texture(u_CurrSrc, clamp(uc_m - dx, 0.0, 1.0)).rgb);
+        float gy_p = luma_of(texture(u_PrevSrc, clamp(up_m + dy, 0.0, 1.0)).rgb) - luma_of(texture(u_PrevSrc, clamp(up_m - dy, 0.0, 1.0)).rgb);
+        float gy_c = luma_of(texture(u_CurrSrc, clamp(uc_m + dy, 0.0, 1.0)).rgb) - luma_of(texture(u_CurrSrc, clamp(uc_m - dy, 0.0, 1.0)).rgb);
+        vec2 j = 0.25 * vec2(gx_p + gx_c, gy_p + gy_c);
+        float j2 = dot(j, j);
+        if (j2 > 1e-5) {
+            vec2 dv_lk = clamp(-it * j / (j2 + 0.0020), vec2(-0.45), vec2(0.45));
+            EVAL_BI_CAND(best_v + dv_lk, 0.0025)
         }
     }
 #undef EVAL_BI_CAND
@@ -139,7 +162,7 @@ void main() {
         float sc_prev = exp2(-best_ep * 0.95);
         float asym = sc_curr - sc_prev;
         float one_valid = smoothstep(0.18, 0.55, max(sc_curr, sc_prev));
-        float strength  = smoothstep(0.0018, 0.010, best_err2) * smoothstep(0.03, 0.20, abs(asym)) * one_valid;
+        float strength  = smoothstep(0.0018, 0.0095, best_err2) * smoothstep(0.03, 0.19, abs(asym)) * one_valid;
         occ_hint = sign(asym) * strength;
     }
 

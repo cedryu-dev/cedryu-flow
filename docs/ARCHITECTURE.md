@@ -63,8 +63,8 @@ cedryu-flow/
 
 ## 第 3 章：六檔硬體感知分流與外部/內部雙環解耦
 
-1. **`LiteFusedTinyVram`（$\le 4.5\text{ GB}$ 顯存獨顯 — RTX 3050 Ti $4\text{ GB}$ / GTX 1650 / MX330）**：`ExternalInputRing<3>` + `ComputeRing<2>`，純 `DEVICE_LOCAL_BIT` 鎖定私有顯存 **$< 28\text{ MB}$**（MX330 實測 `16.05 MB`）。
-2. **`IntelXeLowGrf`（`vendor_id == 0x8086` 核顯與掌機 — Intel Iris Xe / Arc iGPU）**：限制單 Pass 暫存器壓力根除 128-GRF Spill（Iris Xe 實測 `13.79 MB`、平均 `3.71 ms` / `270 FPS`）。
+1. **`LiteFusedTinyVram`（$\le 4.5\text{ GB}$ 顯存獨顯 — RTX 3050 Ti $4\text{ GB}$ / GTX 1650 / MX330）**：`ExternalInputRing<3>` + `ComputeRing<2>`，純 `DEVICE_LOCAL_BIT` 鎖定私有顯存 **$< 28\text{ MB}$**（MX330 實測 `18.18 MB`）。
+2. **`IntelXeLowGrf`（`vendor_id == 0x8086` 核顯與掌機 — Intel Iris Xe / Arc iGPU）**：限制單 Pass 暫存器壓力根除 128-GRF Spill（Iris Xe 實測 `18.34 MB`、平均 `3.71 ms` / `270 FPS`）。
 3. **`SteamDeckHandheld`（AMD Van Gogh `0x163F` / Sephiroth `0x1435`）**：`ComputeRing<3>` + RDNA2 Wave32 原生 $2\times$ FP16 + `Eco-Pacer`（$< 28\text{ MB}$）。
 4. **`LiteFused`（無快速 FP16 通用入門卡）**：純 FP32 算術 + `RGB9E5 [18][19]` 零衝突 LDS（$< 40\text{ MB}$）。
 5. **`SteamMachine4K60`（$6\text{–}8\text{ GB}$ VRAM + $4\text{K}$ 客廳輸出）**：降採樣雙向光流 + $4\text{K} @ 60\text{ FPS}$ 合成（$< 85\text{ MB}$）。
@@ -96,8 +96,8 @@ cedryu-flow/
 
 | 硬體平台與實戰場景 | 匹配設定檔 | 新幀分析 (Pass 1+2) | VBlank 插幀 (Pass 3) | 私有運算顯存 | 實戰幀率與體驗評估 |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| **NVIDIA MX330 $2\text{ GB}$**<br>*($720\text{p} \rightarrow 1080\text{p}$, 實機量測基準)* | **`LiteFusedTinyVram`**<br>(`Warp32 Shuffle` + FP32) | `~4.4 – 5.5 ms` | **`3.16 – 3.86 ms`** | **`16.05 MB`**<br>*(紅線 $< 28\text{ MB}$)* | 動態邊緣 PSNR `34.67 dB` / SSIM `0.9889`，$720\text{p}$ 原生 VBlank 僅 `1.77 ms` ($267\text{ FPS}$) |
-| **Intel Iris Xe (TGL GT2)**<br>*($720\text{p} \rightarrow 1080\text{p}$, 實機量測基準)* | **`IntelXeLowGrf`**<br>(`Low-GRF Subgroup`) | `~4.2 – 4.7 ms` | **`2.43 – 2.85 ms`** | **`13.79 MB`** | 消除 128-GRF Spill，2x 平均每輸出幀成本僅 `3.71 ms` ($270\text{ FPS}$) |
+| **NVIDIA MX330 $2\text{ GB}$**<br>*($720\text{p} \rightarrow 1080\text{p}$, 實機量測基準)* | **`LiteFusedTinyVram`**<br>(`Warp32 Shuffle` + FP32) | `~4.4 – 5.5 ms` | **`4.09 – 5.19 ms`** | **`18.18 MB`**<br>*(紅線 $< 28\text{ MB}$)* | 動態邊緣 PSNR `35.41 dB` / SSIM `0.9900` (Stress SSIM `0.8833`)，$720\text{p}$ 原生 VBlank 僅 `1.77 ms` ($267\text{ FPS}$) |
+| **Intel Iris Xe (TGL GT2)**<br>*($720\text{p} \rightarrow 1080\text{p}$, 實機量測基準)* | **`IntelXeLowGrf`**<br>(`Low-GRF Subgroup`) | `~4.2 – 4.7 ms` | **`3.29 – 3.75 ms`** | **`18.34 MB`** | 消除 128-GRF Spill，2x 平均每輸出幀成本僅 `3.71 ms` ($270\text{ FPS}$) |
 | **RTX 3050 Ti $4\text{ GB}$ 筆電**<br>*($720\text{p} \rightarrow 1080\text{p}$, 頻寬模型推估)* | **`LiteFusedTinyVram`**<br>(`Async Compute` + FP16) | `~0.85 – 1.25 ms` | **`~0.55 – 0.80 ms`** | **$< 24\text{ MB}$** | 原生 $38\text{–}42\text{ FPS} \rightarrow 76\text{–}84\text{ FPS}$，嚴格避開 $4\text{ GB}$ 顯存 PCIe 溢位 |
 | **Steam Deck LCD / OLED ($15\text{ W}$)**<br>*($1280 \times 800 @ 90\text{ Hz}$, 頻寬模型推估)* | **`SteamDeckHandheld`**<br>(8 CU RDNA2 $2\times$ FP16) | `~1.10 – 1.55 ms` | **`~0.65 – 0.95 ms`** | **$< 28\text{ MB}$** | 支援 OLED $45 \rightarrow 90\text{ FPS}$ 與 `Eco-Pacer` 電池節電調步 |
 | **Steam Machine (RDNA3 $28\text{ CU}$)**<br>*($1080\text{p} \rightarrow 4\text{K}60$, 頻寬模型推估)* | **`SteamMachine4K60`**<br>(`Compute<3>` + FP16) | `~1.20 – 1.70 ms` | **`~0.95 – 1.40 ms`** | **$< 85\text{ MB}$** | 原生 $30\text{ FPS} \rightarrow 4\text{K } 60\text{ FPS}$，避開 $8\text{ GB}$ GDDR6 顯存牆 |

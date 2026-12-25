@@ -2,18 +2,18 @@
 
 **Ultra-Low-VRAM Out-of-Process Frame Interpolation & Spatial Upscaling Engine Built with Vulkan 1.3**
 
-`Cedryu Flow` is a clean-room, Apache-2.0 licensed frame generation and upscaling architecture engineered for **4 GB low-VRAM laptops**, **integrated GPUs**, and **Linux / SteamOS Wayland gaming**. By decoupling precomputed hardware-cached bidirectional optical flow (`BiFlowTex`) from a zero-bank-conflict `RGB9E5 [18][19]` LDS synthesis pass, `Cedryu Flow` locks private compute VRAM under **`< 28 MB`** (`13.8 – 16.1 MB` measured at `720p -> 1080p`) while remaining **100% physically isolated** from game process memory.
+`Cedryu Flow` is a clean-room, Apache-2.0 licensed frame generation and upscaling architecture engineered for **4 GB low-VRAM laptops**, **integrated GPUs**, and **Linux / SteamOS Wayland gaming**. By decoupling precomputed hardware-cached bidirectional optical flow (`BiFlowTex`) from a zero-bank-conflict `RGB9E5 [18][19]` LDS synthesis pass, `Cedryu Flow` locks private compute VRAM under **`< 28 MB`** (`18.18 – 18.34 MB` measured at `720p -> 1080p`) while remaining **100% physically isolated** from game process memory.
 
 ---
 
 ## Validated Hardware Benchmarks (`v0.1.0`, `720p -> 1080p` 2x)
 
-| GPU Platform | Active Profile | New Frame (Pass 1+2) | VBlank Interp (Pass 3) | Private VRAM | Dynamic Edge PSNR / SSIM | Static HUD MAE |
+| GPU Platform | Active Profile (`FlowScale 0.50`) | New Frame (Pass 1+2) | VBlank Interp (Pass 3) | Private VRAM | Dynamic Edge PSNR / SSIM | Static HUD MAE |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Intel Iris Xe (TGL GT2)** | `IntelXeLowGrf` | `4.63 ms` | **`3.27 ms`** | **`13.79 MB`** | **`34.66 dB` / `0.9890`** | **`0.0000`** |
-| **NVIDIA GeForce MX330 (2 GB)** | `LiteFusedTinyVram` | `5.58 ms` | **`3.95 ms`** | **`16.05 MB`** | **`34.67 dB` / `0.9889`** | **`0.0000`** |
+| **Intel Iris Xe (TGL GT2)** | `IntelXeLowGrf` | `6.35 ms` | **`3.29 ms`** | **`18.34 MB`** | **`35.39 dB` / `0.9901`** | **`0.0000`** |
+| **NVIDIA GeForce MX330 (2 GB)** | `LiteFusedTinyVram` | `8.03 ms` | **`4.09 ms`** | **`18.18 MB`** | **`35.41 dB` / `0.9900`** | **`0.0000`** |
 
-*(Native `720p -> 720p` on NVIDIA MX330 achieves **`1.99 ms`** VBlank synthesis latency / **`255 FPS`** max engine throughput.)*
+*(Native `720p -> 720p` on NVIDIA MX330 achieves **`2.18 ms`** VBlank synthesis latency / **`187 FPS (38.56 dB PSNR)`** max engine throughput.)*
 
 ---
 
