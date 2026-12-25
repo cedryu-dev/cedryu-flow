@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PREFIX="${HOME}/.local"
+DESTDIR=""
+LAYER_DIR=""
+SKIP_BUILD=0
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --prefix) PREFIX="${2:?missing path}"; shift 2 ;;
+    --destdir) DESTDIR="${2:?missing path}"; shift 2 ;;
+    --layer-dir) LAYER_DIR="${2:?missing path}"; shift 2 ;;
+    --skip-build) SKIP_BUILD=1; shift ;;
+    -h|--help)
+      echo "Usage: ./install.sh [--prefix PATH] [--destdir DIR] [--layer-dir DIR] [--skip-build]"
+      exit 0 ;;
+    *) echo "Unknown option: $1" >&2; exit 1 ;;
+  esac
+done
+
+PREFIX="${PREFIX%/}"
+RUNTIME_PREFIX="$PREFIX"
+STAGING_PREFIX="${DESTDIR}${PREFIX}"
+RUNTIME_LAYER_DIR="${LAYER_DIR:-${RUNTIME_PREFIX}/share/vulkan/implicit_layer.d}"
+STAGING_LAYER_DIR="${DESTDIR}${RUNTIME_LAYER_DIR}"
+
+if [[ -f "${SCRIPT_DIR}/libcedryu_layer.so" ]]; then
+  LIB_SRC="${SCRIPT_DIR}/libcedryu_layer.so"
+  BENCH_SRC="${SCRIPT_DIR}/cedryu-bench"
+  RUN_SRC="${SCRIPT_DIR}/cedryu-run"
+else
+  if [[ "$SKIP_BUILD" -eq 0 ]]; then
+    cargo build --release --workspace
+  fi
+  LIB_SRC="${SCRIPT_DIR}/target/release/libcedryu_layer.so"
+  BENCH_SRC="${SCRIPT_DIR}/target/release/cedryu-bench"
+  RUN_SRC="${SCRIPT_DIR}/tools/cedryu-run"
+fi
+
+test -f "$LIB_SRC" || { echo "Missing $LIB_SRC" >&2; exit 1; }
+test -f "$RUN_SRC" || { echo "Missing $RUN_SRC" >&2; exit 1; }
+
+install -Dm755 "$LIB_SRC" "${STAGING_PREFIX}/lib/cedryu-flow/libcedryu_layer.so"
+install -Dm755 "$RUN_SRC" "${STAGING_PREFIX}/bin/cedryu-run"
+if [[ -f "$BENCH_SRC" ]]; then
+  install -Dm755 "$BENCH_SRC" "${STAGING_PREFIX}/bin/cedryu-bench"
+fi
+
+mkdir -p "$STAGING_LAYER_DIR"
+cat <<JSON> "${STAGING_LAYER_DIR}/VkLayer_cedryu_flow.json"
+{
+  "file_format_version": "1.2.1",
+  "layer": {
+    "name": "VK_LAYER_CEDRYU_flow",
+    "type": "GLOBAL",
+    "library_path": "${RUNTIME_PREFIX}/lib/cedryu-flow/libcedryu_layer.so",
+    "api_version": "1.3.0",
+    "implementation_version": "1",
+    "description": "Cedryu Flow low-VRAM compute frame generation layer (gamescope-ready)",
+    "functions": {
+      "vkNegotiateLoaderLayerInterfaceVersion": "cedryu_NegotiateLoaderLayerInterfaceVersion"
+    },
+    "enable_environment": {
+      "ENABLE_CEDRYU": "1"
+    },
+    "disable_environment": {
+      "DISABLE_CEDRYU": "1"
+    }
+  }
+}
+JSON
+chmod 644 "${STAGING_LAYER_DIR}/VkLayer_cedryu_flow.json"
+
+for doc in LICENSE THIRD_PARTY_NOTICES.md DISCLAIMER.md; do
+  if [[ -f "${SCRIPT_DIR}/${doc}" ]]; then
+    install -Dm644 "${SCRIPT_DIR}/${doc}" "${STAGING_PREFIX}/share/licenses/cedryu-flow/${doc}"
+  fi
+done
+
+echo "[OK] Installed Cedryu Flow to ${STAGING_PREFIX}"
+echo "     Layer manifest: ${STAGING_LAYER_DIR}/VkLayer_cedryu_flow.json"
+echo "     Library path  : ${RUNTIME_PREFIX}/lib/cedryu-flow/libcedryu_layer.so"

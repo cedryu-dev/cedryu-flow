@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Cedryu Flow CLI launcher (gamescope-ready, single-GPU aware)
+set -euo pipefail
+
+VERSION="0.1.0"
+CONF_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/cedryu-flow/config.env"
+if [[ -f "$CONF_FILE" ]]; then
+  source "$CONF_FILE"
+fi
+
+RES="${CEDRYU_RES:-}"
+OUT="${CEDRYU_OUT:-}"
+FPS="${CEDRYU_FPS:-}"
+PREFER_GPU="${CEDRYU_GPU:-auto}"
+FLOW_SCALE="${CEDRYU_FLOW_SCALE:-}"
+USE_GAMESCOPE=1
+DEBUG=0
+PACE_ALL=0
+NO_PACER=0
+BARRIER_V1=0
+FLAGS=""
+
+usage() {
+  cat <<EOF
+Usage: cedryu-run [OPTIONS] -- <command> [args...]
+
+Options:
+  -w, --res WxH       Internal render resolution (e.g. 1280x720)
+  -W, --out WxH       Output/window resolution (defaults to --res)
+  -r, --fps N         Target output refresh rate for gamescope (e.g. 60)
+      --gpu MODE      GPU preference: auto | nvidia | amd | intel | VID:DID (default: auto)
+      --scale F       Optical-flow scale 0.25-1.0 (default: 0.50)
+      --flags N       Pass CEDRYU_FLAGS debug/runtime bitmask
+      --pace-all      Force half-frame pacing in all present modes (CEDRYU_PACE_ALL=1)
+      --no-pacer      Disable half-frame pacing (CEDRYU_NO_PACER=1)
+      --barrier-v1    Force Vulkan 1.0 vkCmdPipelineBarrier fallback
+      --no-gamescope  Bypass gamescope and inject layer directly
+      --debug         Enable layer debug logs (CEDRYU_DEBUG_LAYER=1)
+  -v, --version       Show version
+  -h, --help          Show this help message
+
+Config file (optional): ${CONF_FILE}
+Example:
+  cedryu-run --res 1280x720 --fps 60 -- mpv --vo=gpu-next --gpu-api=vulkan clip.mp4
+  cedryu-run --res 1280x720 --out 1920x1080 --fps 60 -- %command%
+EOF
+}
+
+GS_EXTRA=()
+GAME_CMD=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -w|--res) RES="${2:?missing WxH}"; shift 2 ;;
+    -W|--out) OUT="${2:?missing WxH}"; shift 2 ;;
+    -r|--fps) FPS="${2:?missing FPS}"; shift 2 ;;
+    --gpu) PREFER_GPU="${2:?missing GPU mode}"; shift 2 ;;
+    --scale) FLOW_SCALE="${2:?missing scale}"; shift 2 ;;
+    --flags) FLAGS="${2:?missing flags}"; shift 2 ;;
+    --pace-all) PACE_ALL=1; shift ;;
+    --no-pacer) NO_PACER=1; shift ;;
+    --barrier-v1) BARRIER_V1=1; shift ;;
+    --no-gamescope) USE_GAMESCOPE=0; shift ;;
+    --debug) DEBUG=1; shift ;;
+    -v|--version) echo "cedryu-run ${VERSION}"; exit 0 ;;
+    -h|--help) usage; exit 0 ;;
+    --) shift; GAME_CMD=("$@"); break ;;
+    *) GS_EXTRA+=("$1"); shift ;;
+  esac
+done
+
+if [[ "${#GAME_CMD[@]}" -eq 0 ]]; then
+  usage >&2
+  exit 1
+fi
+
+GPU_LIST="$(MESA_VK_DEVICE_SELECT=list vulkaninfo --summary 2>&1 || true)"
+ALL_IDS="$(printf '%s\n' "$GPU_LIST" | grep -oE '\b[0-9a-fA-F]{4}:[0-9a-fA-F]{4}\b' | grep -vi '^0000:' | sort -u || true)"
+GPU_COUNT="$(printf '%s\n' "$ALL_IDS" | sed '/^$/d' | wc -l | tr -d ' ')"
+
+GPU_ID=""
+if [[ "$PREFER_GPU" == *:* ]]; then
+  GPU_ID="$PREFER_GPU"
+elif [[ "$PREFER_GPU" != "auto" ]]; then
+  case "${PREFER_GPU,,}" in
+    nvidia) GPU_ID="$(printf '%s\n' "$ALL_IDS" | grep -i '^10de:' | head -n1 || true)" ;;
+    amd)    GPU_ID="$(printf '%s\n' "$ALL_IDS" | grep -i '^1002:' | head -n1 || true)" ;;
+    intel)  GPU_ID="$(printf '%s\n' "$ALL_IDS" | grep -i '^8086:' | head -n1 || true)" ;;
+    *)      echo "[cedryu-run] Unknown --gpu value: $PREFER_GPU" >&2; exit 1 ;;
+  esac
+elif [[ "$GPU_COUNT" -gt 1 ]]; then
+  GPU_ID="$(printf '%s\n' "$ALL_IDS" | grep -i '^10de:' | head -n1 || true)"
+  if [[ -z "$GPU_ID" ]]; then GPU_ID="$(printf '%s\n' "$ALL_IDS" | grep -i '^1002:' | head -n1 || true)"; fi
+  if [[ -z "$GPU_ID" ]]; then GPU_ID="$(printf '%s\n' "$ALL_IDS" | grep -i '^8086:' | head -n1 || true)"; fi
+fi
+
+GAME_ENV=(ENABLE_CEDRYU=1)
+if [[ "$DEBUG" -eq 1 ]]; then GAME_ENV+=(CEDRYU_DEBUG_LAYER=1); fi
+if [[ "$PACE_ALL" -eq 1 ]]; then GAME_ENV+=(CEDRYU_PACE_ALL=1); fi
+if [[ "$NO_PACER" -eq 1 ]]; then GAME_ENV+=(CEDRYU_NO_PACER=1); fi
+if [[ "$BARRIER_V1" -eq 1 ]]; then GAME_ENV+=(CEDRYU_FORCE_BARRIER_V1=1); fi
+if [[ -n "$FLAGS" ]]; then GAME_ENV+=(CEDRYU_FLAGS="$FLAGS"); fi
+if [[ -n "$FLOW_SCALE" ]]; then GAME_ENV+=(CEDRYU_FLOW_SCALE="$FLOW_SCALE"); fi
+
+if [[ -n "$GPU_ID" ]]; then
+  GAME_ENV+=(MESA_VK_DEVICE_SELECT="${GPU_ID}!")
+  if [[ "${GPU_ID,,}" == 10de:* ]]; then
+    GAME_ENV+=(__NV_PRIME_RENDER_OFFLOAD=1 __VK_LAYER_NV_optimus=NVIDIA_only)
+  fi
+  if [[ "$DEBUG" -eq 1 ]]; then
+    echo "[cedryu-run] Locked GPU: $GPU_ID (mode=$PREFER_GPU, detected=$GPU_COUNT)" >&2
+  fi
+fi
+
+GAMESCOPE_BIN="$(command -v gamescope 2>/dev/null || { [[ -x /usr/games/gamescope ]] && echo /usr/games/gamescope; } || true)"
+if [[ "$USE_GAMESCOPE" -eq 1 && -z "$GAMESCOPE_BIN" ]]; then
+  echo "[cedryu-run] gamescope not found; falling back to direct layer injection." >&2
+  USE_GAMESCOPE=0
+fi
+
+if [[ "$USE_GAMESCOPE" -eq 0 ]]; then
+  exec env "${GAME_ENV[@]}" "${GAME_CMD[@]}"
+fi
+
+GS_ARGS=()
+if [[ -n "$GPU_ID" ]]; then GS_ARGS+=(--prefer-vk-device "$GPU_ID"); fi
+if [[ -n "$RES" ]]; then
+  GS_ARGS+=(-w "${RES%x*}" -h "${RES#*x}")
+  if [[ -z "$OUT" ]]; then OUT="$RES"; fi
+fi
+if [[ -n "$OUT" ]]; then
+  GS_ARGS+=(-W "${OUT%x*}" -H "${OUT#*x}")
+fi
+if [[ -n "$FPS" ]]; then GS_ARGS+=(-r "$FPS"); fi
+GS_ARGS+=("${GS_EXTRA[@]}")
+
+exec "$GAMESCOPE_BIN" "${GS_ARGS[@]}" -- env "${GAME_ENV[@]}" "${GAME_CMD[@]}"

@@ -1,0 +1,43 @@
+name: CI & Packaging
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  build-and-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Vulkan & SPIR-V tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libvulkan-dev pkg-config glslang-tools spirv-tools dpkg
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release workspace & package artifacts
+        run: ./tools/package.sh
+
+      - name: Report SPIR-V validation status
+        run: |
+          if command -v spirv-val >/dev/null 2>&1; then
+            found=0
+            for spv in $(find target/release/build -name '*.spv' | sort); do
+              found=1
+              echo "Validating $spv"
+              spirv-val --target-env vulkan1.3 "$spv"
+            done
+            test "$found" -eq 1 || echo "No .spv files found under target/release/build"
+          fi
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cedryu-flow-linux-x86_64
+          path: dist/*

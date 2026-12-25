@@ -9,3 +9,4 @@ dbg_*.ppm
 diag_*.ppm
 rep_*.ppm
 .DS_Store
+dist/
