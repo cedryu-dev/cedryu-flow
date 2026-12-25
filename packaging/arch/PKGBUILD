@@ -1,0 +1,45 @@
+# Maintainer: Cedryu Flow Contributors
+pkgname=cedryu-flow
+pkgver=0.1.2
+pkgrel=1
+pkgdesc="Low-VRAM open-source Vulkan compute frame generation layer (gamescope-ready)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/cedryu-dev/cedryu-flow"
+license=('Apache-2.0')
+depends=('glibc' 'vulkan-icd-loader')
+makedepends=('cargo' 'rust')
+optdepends=(
+  'gamescope: recommended micro-compositor for frame pacing & SteamOS Gaming Mode'
+  'vulkan-tools: Vulkan diagnostics (vulkaninfo / vkcube)'
+)
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --workspace
+}
+
+check() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  ./install.sh --prefix /usr --destdir "${pkgdir}" --skip-build
+  sed 's|%h/.local/bin/cedryud|/usr/bin/cedryud|g' packaging/systemd/cedryud.service \
+    > "${srcdir}/cedryud.usr.service"
+  install -Dm644 "${srcdir}/cedryud.usr.service" \
+    "${pkgdir}/usr/lib/systemd/user/cedryud.service"
+}

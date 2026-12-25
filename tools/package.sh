@@ -18,6 +18,7 @@ TAR_DIR="${DIST}/${TAR_NAME}"
 mkdir -p "$TAR_DIR"
 cp -r crates/cedryu-ui "$TAR_DIR/ui-assets"
 cp -r assets "$TAR_DIR/assets"
+cp -r packaging "$TAR_DIR/packaging"
 cp target/release/libcedryu_layer.so target/release/cedryu-bench target/release/cedryud tools/cedryu-run \
    install.sh uninstall.sh README.md LICENSE THIRD_PARTY_NOTICES.md DISCLAIMER.md config/cedryuflow.default.toml "$TAR_DIR/"
 tar -C "$DIST" -czf "${DIST}/${TAR_NAME}.tar.gz" "$TAR_NAME"

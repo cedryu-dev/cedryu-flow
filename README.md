@@ -54,13 +54,13 @@ Installs into `~/.local/` (`libcedryu_layer.so`, `cedryu-run`, `cedryu-bench`, a
 
 - **Portable tarball (SteamOS / Arch / Fedora / Ubuntu):**
   ```bash
-  tar -xzf cedryu-flow-0.1.1-linux-x86_64.tar.gz
-  cd cedryu-flow-0.1.1-linux-x86_64
+  tar -xzf cedryu-flow-0.1.2-linux-x86_64.tar.gz
+  cd cedryu-flow-0.1.2-linux-x86_64
   ./install.sh --skip-build
   ```
 - **Debian / Ubuntu / Mint `.deb`:**
   ```bash
-  sudo apt install ./cedryu-flow_0.1.1_amd64.deb
+  sudo apt install ./cedryu-flow_0.1.2_amd64.deb
   ```
 
 Uninstall with `./uninstall.sh` (or `sudo apt remove cedryu-flow`).
@@ -114,6 +114,46 @@ cedryu-run --res 1280x720 --fps 60 --debug -- \
 - **High-frequency repeating geometry:** Thin repeating edges (such as fast-rotating gear teeth) at `FlowScale: 0.50` can soften under large inter-frame displacement.
 - **Experimental Decky plugin:** `plugins/cedryu-deck` is currently an early stub placeholder and is not yet part of the `v0.1.x` runtime release.
 - **Daemon & TOML template scope:** `cedryud` and `crates/cedryu-ui` are not bundled in the default package yet; `config/cedryuflow.default.toml` is installed as a reference template under `share/doc/cedryu-flow/`. The standalone layer is configured via environment variables and `~/.config/cedryu-flow/config.env`.
+
+## SteamOS, Arch Linux & Debian Installation
+
+### SteamOS (Steam Deck — Update-Safe, No `steamos-readonly disable`)
+SteamOS uses an immutable root filesystem. Installing into `~/.local` keeps the Vulkan implicit layer intact across SteamOS updates without touching `/usr`:
+
+```bash
+tar -xzf cedryu-flow-0.1.2-linux-x86_64.tar.gz
+cd cedryu-flow-0.1.2-linux-x86_64
+./install.sh
+```
+
+- **Vulkan Layer Path:** `~/.local/share/vulkan/implicit_layer.d/VkLayer_cedryu_flow.json` (discovered automatically by the Vulkan loader in both Gaming Mode / Gamescope and Desktop Mode).
+- **Steam Launch Options:** `~/.local/bin/cedryu-run -- %command%`
+- **Optional Background Daemon (`systemd --user`):**
+  ```bash
+  install -Dm644 packaging/systemd/cedryud.service ~/.config/systemd/user/cedryud.service
+  systemctl --user enable --now cedryud
+  ```
+
+### Arch Linux (Desktop / CachyOS / EndeavourOS)
+A standard Arch `PKGBUILD` is provided in `packaging/arch/PKGBUILD` (installs system-wide to `/usr` with `vulkan-icd-loader` dependency and a user systemd unit):
+
+```bash
+cd packaging/arch
+makepkg -si
+```
+
+### Debian / Ubuntu (System-Wide `.deb`)
+```bash
+sudo apt install ./cedryu-flow_0.1.2_amd64.deb
+```
+*(If upgrading from a user-local `~/.local` install, run `./uninstall.sh` first so only a single `VkLayer_cedryu_flow.json` manifest is registered.)*
+
+### Control Panel, QAM Mode & Gamepad Navigation
+- Launch the zero-Electron control panel via `cedryud --app` (or `cedryu-run --panel`), or from your desktop application menu (**Cedryu Flow**).
+- **Compact QAM Mode:** Click **QAM**, press `Alt+Q`, or open with `?mode=qam` for a Steam Deck Quick Access Menu-sized single-column layout (`<= 440px`).
+- **Native Gamepad Navigation:** Plug in any controller (browser Gamepad API) to navigate with D-Pad / Left Stick, `A` to toggle/select, `B` to back out, `LB`/`RB` to switch Simple/Expert, and `View` to toggle QAM.
+- **Zero-GC Frame Pacing Diagnostics:** Uses a fixed `Float32Array` ring buffer to track Output Frametime (Avg / P99 / 1% Low FPS), half-frame pace, and fallback spikes, with one-click Markdown/JSON diagnostic export and `GET /api/capabilities` discovery.
+
 
 ## License
 

@@ -1,0 +1,12 @@
+[Unit]
+Description=Cedryu Flow Telemetry & Control Daemon
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/cedryud
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
