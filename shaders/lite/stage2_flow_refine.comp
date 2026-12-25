@@ -945,28 +945,35 @@ void main() {
     }
 
     float L_curr = lab_c.x;
-    float L_prev0 = float(fetch_lod(u_PrevFeatTex, gid, 0, flow_size).r) * (1.0 / 255.0);
-    float L_prev_w = fetch_prev_lab_hw(vec2(gid) + v_bwd, inv_flow).x;
+    vec3 lab_prev0 = fetch_prev_lab_hw(vec2(gid), inv_flow);
+    vec3 lab_prev_w = fetch_prev_lab_hw(vec2(gid) + v_bwd, inv_flow);
 
     vec2 warped_prev_flow = texture(u_PrevFlowTex, clamp(uv + v_bwd * inv_flow, 0.0, 1.0)).xy;
     float fb_conf = exp2(-length(v_bwd - warped_prev_flow) * 0.3607);
     float combined_conf = match_conf * mix(0.45, 1.0, fb_conf);
 
-    float diff_L0 = abs(L_curr - L_prev0);
-    float warp_diff_L0 = abs(L_curr - L_prev_w);
+    vec3 d_stat0 = lab_c - lab_prev0;
+    vec3 d_warp0 = lab_c - lab_prev_w;
+    float diff_L0 = sqrt(d_stat0.x * d_stat0.x + 0.65 * dot(d_stat0.yz, d_stat0.yz));
+    float warp_diff_L0 = sqrt(d_warp0.x * d_warp0.x + 0.65 * dot(d_warp0.yz, d_warp0.yz));
     float prev_hud = texture(u_PrevHudTex, uv).r;
 
-    float hud_conf = prev_hud * 0.96;
+    float hud_conf = 0.0;
     bool moving_cand = (dot(v_bwd, v_bwd) > 0.64);
-    bool static_wins = (diff_L0 < 0.012) && (warp_diff_L0 > diff_L0 + 0.010);
-    if (diff_L0 >= 0.045) {
-        hud_conf = max(0.0, prev_hud - 0.45);
-    } else if (diff_L0 < 0.012 && prev_hud >= 0.35 && !moving_cand) {
-        hud_conf = min(1.0, prev_hud + 0.05);
-    } else if (static_wins && (moving_cand || grad_c > 0.030)) {
-        hud_conf = min(1.0, prev_hud + 0.30);
-    } else if (grad_c > 0.045 && diff_L0 < 0.012 && prev_hud >= 0.15) {
-        hud_conf = min(1.0, prev_hud + 0.25);
+    bool has_hud_edge = (grad_c >= 0.022);
+    bool static_wins = has_hud_edge && (diff_L0 < 0.009) && (warp_diff_L0 > diff_L0 + 0.016);
+    if (grad_c < 0.016 || diff_L0 >= 0.038) {
+        hud_conf = 0.0;
+    } else if (diff_L0 >= 0.014) {
+        hud_conf = prev_hud * 0.40;
+    } else if (static_wins && (moving_cand || grad_c > 0.032)) {
+        hud_conf = min(1.0, prev_hud + 0.32);
+    } else if (grad_c > 0.045 && diff_L0 < 0.009 && prev_hud >= 0.22 && !moving_cand) {
+        hud_conf = min(1.0, prev_hud + 0.22);
+    } else if (diff_L0 < 0.009 && prev_hud >= 0.40 && !moving_cand) {
+        hud_conf = min(1.0, prev_hud + 0.04);
+    } else {
+        hud_conf = prev_hud * 0.80;
     }
 
     float hud_thresh = unpackHalf2x16(pc.sharp_hud_f16).y;
@@ -1041,7 +1048,7 @@ void main() {
     float w1 = exp2(-d1_2 * 220.0 - length(n1.xy - v_ref) * 0.68) * clamp(1.0 - abs(hud_conf - n1.w) * 1.6, 0.0, 1.0) * s_conf[ym][lx];
     float w2 = exp2(-d2_2 * 220.0 - length(n2.xy - v_ref) * 0.68) * clamp(1.0 - abs(hud_conf - n2.w) * 1.6, 0.0, 1.0) * s_conf[ym][xp];
     float w3 = exp2(-d3_2 * 220.0 - length(n3.xy - v_ref) * 0.68) * clamp(1.0 - abs(hud_conf - n3.w) * 1.6, 0.0, 1.0) * s_conf[ly][xm];
-    float w4 = 2.2 * grad_rel;
+    float w4 = mix(1.05, 2.2, smoothstep(0.006, 0.035, grad_c)) * grad_rel;
     float w5 = exp2(-d5_2 * 220.0 - length(n5.xy - v_ref) * 0.68) * clamp(1.0 - abs(hud_conf - n5.w) * 1.6, 0.0, 1.0) * s_conf[ly][xp];
     float w6 = exp2(-d6_2 * 220.0 - length(n6.xy - v_ref) * 0.68) * clamp(1.0 - abs(hud_conf - n6.w) * 1.6, 0.0, 1.0) * s_conf[yp][xm];
     float w7 = exp2(-d7_2 * 220.0 - length(n7.xy - v_ref) * 0.68) * clamp(1.0 - abs(hud_conf - n7.w) * 1.6, 0.0, 1.0) * s_conf[yp][lx];

@@ -53,7 +53,9 @@ float calc_cand_score(vec2 cv, vec2 pos_f, vec2 inv_flow, float a, float e2, out
     ep = length(fp_e - cv);
     float both_own = exp2(-max(ec, ep) * 2.1) * exp2(-e2 * 90.0);
     float fg_z_bonus = 0.0075 * both_own * clamp(length(cv) * 0.08, 0.0, 1.0);
-    return e2 + 0.0029 * min(min(ec, ep), 12.0) + 0.0013 * min(max(ec, ep), 12.0) - fg_z_bonus;
+    float min_e = min(min(ec, ep), 12.0);
+    float orphan_pen = 0.018 * max(0.0, min_e - 1.15);
+    return e2 + 0.0029 * min_e + orphan_pen + 0.0013 * min(max(ec, ep), 12.0) - fg_z_bonus;
 }
 
 vec2 median4_vec2(vec2 a, vec2 b, vec2 c, vec2 d) {

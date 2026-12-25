@@ -327,8 +327,9 @@ void main() {
                 }
                 vec4 acc_fd = vec4(0.0);
                 float w_sum = 0.0;
+                float sp_temp = mix(6.5, 15.0, smoothstep(0.25, 1.6, flow_spread));
                 for (int k = 0; k < 4; ++k) {
-                    float wt = exp2((scores[k] - max_s) * 16.0);
+                    float wt = exp2((scores[k] - max_s) * sp_temp);
                     acc_fd += cands[k] * wt;
                     w_sum  += wt;
                 }
@@ -390,8 +391,10 @@ void main() {
                     float d_pl  = clamp(sqrt(luma_diff2(c_prev - c_p0) + 1e-6), 0.0, 1.5);
                     float d_cl  = clamp(sqrt(luma_diff2(c_curr - c_c0) + 1e-6), 0.0, 1.5);
                     vec3 ng = nes_sparse_gate_eval(vec4(d_warp, d_lin, d_pl, d_cl), vec4(occ_hint, abs(occ_hint), mid_conf, sp_n), a);
-                    float w_lin_tot = clamp(ng.y + ng.z, 0.0, 0.55) * static_allow;
-                    vec3 c_nes_hyp = mix(c_prev, c_curr, ng.x) * (1.0 - w_lin_tot) + (c_p0 * ng.y + c_c0 * ng.z) * static_allow;
+                    float raw_lin = ng.y + ng.z;
+                    float w_lin_tot = clamp(raw_lin, 0.0, 0.55) * static_allow;
+                    float lin_scale = (raw_lin > 1e-5) ? (w_lin_tot / raw_lin) : 0.0;
+                    vec3 c_nes_hyp = mix(c_prev, c_curr, ng.x) * (1.0 - w_lin_tot) + (c_p0 * ng.y + c_c0 * ng.z) * lin_scale;
                     out_rgb = mix(out_rgb, c_nes_hyp, nes_gate);
                     occ_suppress = max(occ_suppress, nes_gate * 0.85);
                 } else if (ambig > 0.02 && static_allow > 0.02) {
@@ -403,19 +406,19 @@ void main() {
                 // Step 3: NES v2.3 Workgroup-Cooperative Dual-Layer Thin-Wire Overlay Reconstruction
                 // Runs independently of nes_gate whenever s_wg_has_shear != 0u so t=0.5 semi-transparent wires are 100% restored!
                 if (do_wg_probe && s_wg_has_shear != 0u) {
-                    vec2 dx_s = vec2(2.5 * inv_src.x, 0.0);
-                    vec2 dy_s = vec2(0.0, 2.5 * inv_src.y);
+                    vec2 dx_s = vec2(3.0 * inv_src.x, 0.0);
+                    vec2 dy_s = vec2(0.0, 3.0 * inv_src.y);
 
-                    // (a) Strip single-frame stray white wire ghosts when d_warp > 0.12 (100% safe on wide yellow gear!)
+                    // (a) Strip single-frame stray white wire ghosts (both sides must be dark -> rejects wide white edges!)
                     if (d_warp > 0.12) {
-                        vec3 fl_p = min(0.5 * (textureLod(u_PrevSrc, clamp(uv_prev + dx_s, 0.0, 1.0), 0.0).rgb +
-                                               textureLod(u_PrevSrc, clamp(uv_prev - dx_s, 0.0, 1.0), 0.0).rgb),
-                                        0.5 * (textureLod(u_PrevSrc, clamp(uv_prev + dy_s, 0.0, 1.0), 0.0).rgb +
-                                               textureLod(u_PrevSrc, clamp(uv_prev - dy_s, 0.0, 1.0), 0.0).rgb));
-                        vec3 fl_c = min(0.5 * (textureLod(u_CurrSrc, clamp(uv_curr + dx_s, 0.0, 1.0), 0.0).rgb +
-                                               textureLod(u_CurrSrc, clamp(uv_curr - dx_s, 0.0, 1.0), 0.0).rgb),
-                                        0.5 * (textureLod(u_CurrSrc, clamp(uv_curr + dy_s, 0.0, 1.0), 0.0).rgb +
-                                               textureLod(u_CurrSrc, clamp(uv_curr - dy_s, 0.0, 1.0), 0.0).rgb));
+                        vec3 fl_p = min(max(textureLod(u_PrevSrc, clamp(uv_prev + dx_s, 0.0, 1.0), 0.0).rgb,
+                                            textureLod(u_PrevSrc, clamp(uv_prev - dx_s, 0.0, 1.0), 0.0).rgb),
+                                        max(textureLod(u_PrevSrc, clamp(uv_prev + dy_s, 0.0, 1.0), 0.0).rgb,
+                                            textureLod(u_PrevSrc, clamp(uv_prev - dy_s, 0.0, 1.0), 0.0).rgb));
+                        vec3 fl_c = min(max(textureLod(u_CurrSrc, clamp(uv_curr + dx_s, 0.0, 1.0), 0.0).rgb,
+                                            textureLod(u_CurrSrc, clamp(uv_curr - dx_s, 0.0, 1.0), 0.0).rgb),
+                                        max(textureLod(u_CurrSrc, clamp(uv_curr + dy_s, 0.0, 1.0), 0.0).rgb,
+                                            textureLod(u_CurrSrc, clamp(uv_curr - dy_s, 0.0, 1.0), 0.0).rgb));
                         vec3 dp_s = c_prev - fl_p;
                         vec3 dc_s = c_curr - fl_c;
                         float sp_p = clamp((min(min(dp_s.r, dp_s.g), dp_s.b) - 0.07) * 6.0, 0.0, 1.0);
@@ -455,14 +458,14 @@ void main() {
                         // Fast early-reject: BOTH frames must be bright achromatic before checking surround!
                         float min_both = min(min(min(ap.r, ap.g), ap.b), min(min(ac.r, ac.g), ac.b));
                         if (min_both > 0.42 && dot(ap - ac, ap - ac) < 0.05) {
-                            vec3 flp2 = min(0.5 * (textureLod(u_PrevSrc, clamp(up2 + dx_s, 0.0, 1.0), 0.0).rgb +
-                                                   textureLod(u_PrevSrc, clamp(up2 - dx_s, 0.0, 1.0), 0.0).rgb),
-                                            0.5 * (textureLod(u_PrevSrc, clamp(up2 + dy_s, 0.0, 1.0), 0.0).rgb +
-                                                   textureLod(u_PrevSrc, clamp(up2 - dy_s, 0.0, 1.0), 0.0).rgb));
-                            vec3 flc2 = min(0.5 * (textureLod(u_CurrSrc, clamp(uc2 + dx_s, 0.0, 1.0), 0.0).rgb +
-                                                   textureLod(u_CurrSrc, clamp(uc2 - dx_s, 0.0, 1.0), 0.0).rgb),
-                                            0.5 * (textureLod(u_CurrSrc, clamp(uc2 + dy_s, 0.0, 1.0), 0.0).rgb +
-                                                   textureLod(u_CurrSrc, clamp(uc2 - dy_s, 0.0, 1.0), 0.0).rgb));
+                            vec3 flp2 = min(max(textureLod(u_PrevSrc, clamp(up2 + dx_s, 0.0, 1.0), 0.0).rgb,
+                                                textureLod(u_PrevSrc, clamp(up2 - dx_s, 0.0, 1.0), 0.0).rgb),
+                                            max(textureLod(u_PrevSrc, clamp(up2 + dy_s, 0.0, 1.0), 0.0).rgb,
+                                                textureLod(u_PrevSrc, clamp(up2 - dy_s, 0.0, 1.0), 0.0).rgb));
+                            vec3 flc2 = min(max(textureLod(u_CurrSrc, clamp(uc2 + dx_s, 0.0, 1.0), 0.0).rgb,
+                                                textureLod(u_CurrSrc, clamp(uc2 - dx_s, 0.0, 1.0), 0.0).rgb),
+                                            max(textureLod(u_CurrSrc, clamp(uc2 + dy_s, 0.0, 1.0), 0.0).rgb,
+                                                textureLod(u_CurrSrc, clamp(uc2 - dy_s, 0.0, 1.0), 0.0).rgb));
                             vec3 dp2 = ap - flp2;
                             vec3 dc2 = ac - flc2;
                             float ex_p = min(min(dp2.r, dp2.g), dp2.b);

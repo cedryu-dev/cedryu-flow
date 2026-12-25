@@ -69,7 +69,8 @@ struct FrameResources {
 }
 
 pub struct CedryuEngine {
-    _entry: ash::Entry,
+    _entry: Option<ash::Entry>,
+    use_sync2: bool,
     instance: ash::Instance,
     pdev: vk::PhysicalDevice,
     device: ash::Device,
@@ -112,9 +113,43 @@ pub struct CedryuEngine {
 
 impl CedryuEngine {
     pub fn new(host: &CedryuHostInfo) -> Result<Self, String> {
-        let entry = unsafe { ash::Entry::load().map_err(|e| format!("Failed to load libvulkan: {e}"))? };
-        let instance = unsafe { ash::Instance::load(entry.static_fn(), host.instance) };
-        let device = unsafe { ash::Device::load(instance.fp_v1_0(), host.device) };
+        Self::new_with_procs(host, None, None)
+    }
+
+    pub fn new_with_procs(
+        host: &CedryuHostInfo,
+        next_gipa: Option<vk::PFN_vkGetInstanceProcAddr>,
+        next_gdpa: Option<vk::PFN_vkGetDeviceProcAddr>,
+    ) -> Result<Self, String> {
+        let force_v1 = std::env::var("CEDRYU_FORCE_BARRIER_V1").as_deref() == Ok("1");
+        let (entry, instance, device, use_sync2) = match (next_gipa, next_gdpa) {
+            (Some(gipa), Some(gdpa)) => unsafe {
+                let instance = ash::Instance::load_with(
+                    |name| {
+                        gipa(host.instance, name.as_ptr())
+                            .map(|f| f as *const std::ffi::c_void)
+                            .unwrap_or(std::ptr::null())
+                    },
+                    host.instance,
+                );
+                let has_sync2 = !force_v1 && gdpa(host.device, c"vkCmdPipelineBarrier2".as_ptr()).is_some();
+                let device = ash::Device::load_with(
+                    |name| {
+                        gdpa(host.device, name.as_ptr())
+                            .map(|f| f as *const std::ffi::c_void)
+                            .unwrap_or(std::ptr::null())
+                    },
+                    host.device,
+                );
+                (None, instance, device, has_sync2)
+            },
+            _ => unsafe {
+                let entry = ash::Entry::load().map_err(|e| format!("Failed to load libvulkan: {e}"))?;
+                let instance = ash::Instance::load(entry.static_fn(), host.instance);
+                let device = ash::Device::load(instance.fp_v1_0(), host.device);
+                (Some(entry), instance, device, !force_v1)
+            },
+        };
 
         let caps = select_backend(
             &instance,
@@ -345,6 +380,7 @@ impl CedryuEngine {
 
         Ok(Self {
             _entry: entry,
+            use_sync2,
             instance,
             pdev: host.physical_device,
             device,
@@ -420,7 +456,7 @@ impl CedryuEngine {
         let cmd = desc.cmd;
 
         if !res.initialized {
-            init_clear_all_resources(&self.device, cmd, res);
+            init_clear_all_resources(&self.device, self.use_sync2, cmd, res);
             res.initialized = true;
         }
 
@@ -559,7 +595,7 @@ impl CedryuEngine {
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                     vk::ImageLayout::GENERAL,
                 )];
-                self.device.cmd_pipeline_barrier2(
+                cmd_barrier_compat(&self.device, self.use_sync2, 
                     cmd,
                     &vk::DependencyInfo::default()
                         .memory_barriers(&mem_b0)
@@ -606,7 +642,7 @@ impl CedryuEngine {
                         vk::ImageLayout::GENERAL,
                     ),
                 ];
-                self.device.cmd_pipeline_barrier2(
+                cmd_barrier_compat(&self.device, self.use_sync2, 
                     cmd,
                     &vk::DependencyInfo::default()
                         .memory_barriers(&mem_b1)
@@ -643,7 +679,7 @@ impl CedryuEngine {
                         vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                     ),
                 ];
-                self.device.cmd_pipeline_barrier2(
+                cmd_barrier_compat(&self.device, self.use_sync2, 
                     cmd,
                     &vk::DependencyInfo::default()
                         .memory_barriers(&mem_b2)
@@ -660,7 +696,7 @@ impl CedryuEngine {
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                     vk::ImageLayout::GENERAL,
                 )];
-                self.device.cmd_pipeline_barrier2(
+                cmd_barrier_compat(&self.device, self.use_sync2, 
                     cmd,
                     &vk::DependencyInfo::default().image_memory_barriers(&bf_b0),
                 );
@@ -678,7 +714,7 @@ impl CedryuEngine {
                     vk::ImageLayout::GENERAL,
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                 )];
-                self.device.cmd_pipeline_barrier2(
+                cmd_barrier_compat(&self.device, self.use_sync2, 
                     cmd,
                     &vk::DependencyInfo::default().image_memory_barriers(&bf_b1),
                 );
@@ -712,7 +748,7 @@ impl CedryuEngine {
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                     vk::ImageLayout::GENERAL,
                 )];
-                self.device.cmd_pipeline_barrier2(
+                cmd_barrier_compat(&self.device, self.use_sync2, 
                     cmd,
                     &vk::DependencyInfo::default().image_memory_barriers(&mf_b0),
                 );
@@ -730,7 +766,7 @@ impl CedryuEngine {
                     vk::ImageLayout::GENERAL,
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                 )];
-                self.device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&mf_b1));
+                cmd_barrier_compat(&self.device, self.use_sync2, cmd, &vk::DependencyInfo::default().image_memory_barriers(&mf_b1));
             }
 
             self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipe3);
@@ -759,7 +795,7 @@ impl CedryuEngine {
                         vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                     ),
                 ];
-                self.device.cmd_pipeline_barrier2(
+                cmd_barrier_compat(&self.device, self.use_sync2, 
                     cmd,
                     &vk::DependencyInfo::default().image_memory_barriers(&pre_blit),
                 );
@@ -813,7 +849,7 @@ impl CedryuEngine {
                         vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                     ),
                 ];
-                self.device.cmd_pipeline_barrier2(
+                cmd_barrier_compat(&self.device, self.use_sync2, 
                     cmd,
                     &vk::DependencyInfo::default().image_memory_barriers(&post_blit),
                 );
@@ -1169,7 +1205,7 @@ fn img_barrier<'a>(
         )
 }
 
-fn init_clear_all_resources(device: &ash::Device, cmd: vk::CommandBuffer, res: &FrameResources) {
+fn init_clear_all_resources(device: &ash::Device, use_sync2: bool, cmd: vk::CommandBuffer, res: &FrameResources) {
     let all: [&ImageResource; 11] = [
         &res.feat[0], &res.feat[1], &res.flow[0], &res.flow[1], &res.mid_flow, &res.bi_flow,
         &res.hud[0], &res.hud[1], &res.history_src[0], &res.history_src[1], &res.dummy_1x1,
@@ -1187,7 +1223,7 @@ fn init_clear_all_resources(device: &ash::Device, cmd: vk::CommandBuffer, res: &
         .collect();
 
     unsafe {
-        device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&to_dst));
+        cmd_barrier_compat(device, use_sync2, cmd, &vk::DependencyInfo::default().image_memory_barriers(&to_dst));
         let clear_f = vk::ClearColorValue { float32: [0.0; 4] };
         let clear_u = vk::ClearColorValue { uint32: [0; 4] };
         for r in &all {
@@ -1210,7 +1246,7 @@ fn init_clear_all_resources(device: &ash::Device, cmd: vk::CommandBuffer, res: &
                 )
             })
             .collect();
-        device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&to_read));
+        cmd_barrier_compat(device, use_sync2, cmd, &vk::DependencyInfo::default().image_memory_barriers(&to_read));
     }
 }
 
@@ -1350,4 +1386,86 @@ fn update_descriptor_set(
     ];
 
     unsafe { device.update_descriptor_sets(&writes, &[]); }
+}
+
+fn map_stage_v1(s: vk::PipelineStageFlags2) -> vk::PipelineStageFlags {
+    let mut out = vk::PipelineStageFlags::empty();
+    if s.contains(vk::PipelineStageFlags2::TOP_OF_PIPE) { out |= vk::PipelineStageFlags::TOP_OF_PIPE; }
+    if s.contains(vk::PipelineStageFlags2::BOTTOM_OF_PIPE) { out |= vk::PipelineStageFlags::BOTTOM_OF_PIPE; }
+    if s.contains(vk::PipelineStageFlags2::COMPUTE_SHADER) { out |= vk::PipelineStageFlags::COMPUTE_SHADER; }
+    if s.contains(vk::PipelineStageFlags2::TRANSFER) { out |= vk::PipelineStageFlags::TRANSFER; }
+    if s.contains(vk::PipelineStageFlags2::ALL_COMMANDS) { out |= vk::PipelineStageFlags::ALL_COMMANDS; }
+    out
+}
+
+fn map_access_v1(a: vk::AccessFlags2) -> vk::AccessFlags {
+    let mut out = vk::AccessFlags::empty();
+    if a.contains(vk::AccessFlags2::SHADER_READ)
+        || a.contains(vk::AccessFlags2::SHADER_SAMPLED_READ)
+        || a.contains(vk::AccessFlags2::SHADER_STORAGE_READ)
+    {
+        out |= vk::AccessFlags::SHADER_READ;
+    }
+    if a.contains(vk::AccessFlags2::SHADER_WRITE)
+        || a.contains(vk::AccessFlags2::SHADER_STORAGE_WRITE)
+    {
+        out |= vk::AccessFlags::SHADER_WRITE;
+    }
+    if a.contains(vk::AccessFlags2::TRANSFER_READ) { out |= vk::AccessFlags::TRANSFER_READ; }
+    if a.contains(vk::AccessFlags2::TRANSFER_WRITE) { out |= vk::AccessFlags::TRANSFER_WRITE; }
+    if a.contains(vk::AccessFlags2::MEMORY_READ) { out |= vk::AccessFlags::MEMORY_READ; }
+    if a.contains(vk::AccessFlags2::MEMORY_WRITE) { out |= vk::AccessFlags::MEMORY_WRITE; }
+    out
+}
+
+unsafe fn cmd_barrier_compat(
+    device: &ash::Device,
+    use_sync2: bool,
+    cmd: vk::CommandBuffer,
+    dep: &vk::DependencyInfo<'_>,
+) {
+    if use_sync2 {
+        device.cmd_pipeline_barrier2(cmd, dep);
+        return;
+    }
+    let mut src_stage = vk::PipelineStageFlags::empty();
+    let mut dst_stage = vk::PipelineStageFlags::empty();
+    let mut mem_v1 = Vec::new();
+    let mut img_v1 = Vec::new();
+
+    if dep.memory_barrier_count > 0 && !dep.p_memory_barriers.is_null() {
+        let slice = std::slice::from_raw_parts(dep.p_memory_barriers, dep.memory_barrier_count as usize);
+        mem_v1.reserve(slice.len());
+        for b in slice {
+            src_stage |= map_stage_v1(b.src_stage_mask);
+            dst_stage |= map_stage_v1(b.dst_stage_mask);
+            mem_v1.push(
+                vk::MemoryBarrier::default()
+                    .src_access_mask(map_access_v1(b.src_access_mask))
+                    .dst_access_mask(map_access_v1(b.dst_access_mask)),
+            );
+        }
+    }
+    if dep.image_memory_barrier_count > 0 && !dep.p_image_memory_barriers.is_null() {
+        let slice = std::slice::from_raw_parts(dep.p_image_memory_barriers, dep.image_memory_barrier_count as usize);
+        img_v1.reserve(slice.len());
+        for b in slice {
+            src_stage |= map_stage_v1(b.src_stage_mask);
+            dst_stage |= map_stage_v1(b.dst_stage_mask);
+            img_v1.push(
+                vk::ImageMemoryBarrier::default()
+                    .src_access_mask(map_access_v1(b.src_access_mask))
+                    .dst_access_mask(map_access_v1(b.dst_access_mask))
+                    .old_layout(b.old_layout)
+                    .new_layout(b.new_layout)
+                    .src_queue_family_index(b.src_queue_family_index)
+                    .dst_queue_family_index(b.dst_queue_family_index)
+                    .image(b.image)
+                    .subresource_range(b.subresource_range),
+            );
+        }
+    }
+    if src_stage.is_empty() { src_stage = vk::PipelineStageFlags::TOP_OF_PIPE; }
+    if dst_stage.is_empty() { dst_stage = vk::PipelineStageFlags::BOTTOM_OF_PIPE; }
+    device.cmd_pipeline_barrier(cmd, src_stage, dst_stage, dep.dependency_flags, &mem_v1, &[], &img_v1);
 }

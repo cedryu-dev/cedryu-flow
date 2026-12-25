@@ -48,8 +48,11 @@ pub struct CedryuContext {
     pub engine: CedryuEngine,
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn cedryu_create(info: *const CedryuHostInfo) -> *mut CedryuContext {
+unsafe fn cedryu_create_inner(
+    info: *const CedryuHostInfo,
+    next_gipa: Option<vk::PFN_vkGetInstanceProcAddr>,
+    next_gdpa: Option<vk::PFN_vkGetDeviceProcAddr>,
+) -> *mut CedryuContext {
     if info.is_null() {
         return ptr::null_mut();
     }
@@ -58,7 +61,7 @@ pub unsafe extern "C" fn cedryu_create(info: *const CedryuHostInfo) -> *mut Cedr
         eprintln!("[cedryuflow] ABI version mismatch: got {}, expected {}", host.abi_version, CEDRYU_ABI_VERSION);
         return ptr::null_mut();
     }
-    match CedryuEngine::new(host) {
+    match CedryuEngine::new_with_procs(host, next_gipa, next_gdpa) {
         Ok(engine) => {
             eprintln!(
                 "[cedryuflow] Ready | GPU: {} | Profile: {} | FlowScale: {:.2} | VRAM: {:.2} MB",
@@ -74,6 +77,19 @@ pub unsafe extern "C" fn cedryu_create(info: *const CedryuHostInfo) -> *mut Cedr
             ptr::null_mut()
         }
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn cedryu_create(info: *const CedryuHostInfo) -> *mut CedryuContext {
+    cedryu_create_inner(info, None, None)
+}
+
+pub unsafe fn cedryu_create_with_loader(
+    info: *const CedryuHostInfo,
+    next_gipa: vk::PFN_vkGetInstanceProcAddr,
+    next_gdpa: vk::PFN_vkGetDeviceProcAddr,
+) -> *mut CedryuContext {
+    cedryu_create_inner(info, Some(next_gipa), Some(next_gdpa))
 }
 
 #[no_mangle]

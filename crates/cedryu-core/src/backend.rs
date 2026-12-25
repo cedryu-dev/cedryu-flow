@@ -62,26 +62,35 @@ pub fn select_backend(
             .into_owned()
     };
 
-    let sg_size = subgroup_props.subgroup_size;
+    let mut sg_size = subgroup_props.subgroup_size;
     let sg_compute = subgroup_props
         .supported_stages
         .contains(vk::ShaderStageFlags::COMPUTE);
-    let subgroup_arith = sg_compute
+    let mut subgroup_arith = sg_compute
         && subgroup_props
             .supported_operations
             .contains(vk::SubgroupFeatureFlags::BASIC | vk::SubgroupFeatureFlags::ARITHMETIC)
         && sg_size >= 8;
-    let subgroup_shuffle = subgroup_arith
+    let mut subgroup_shuffle = subgroup_arith
         && subgroup_props
             .supported_operations
             .contains(vk::SubgroupFeatureFlags::SHUFFLE)
         && sg_size.is_power_of_two()
         && sg_size <= 64
         && (256 % sg_size == 0);
-    let subgroup_quad = subgroup_shuffle
+    let mut subgroup_quad = subgroup_shuffle
         && subgroup_props
             .supported_operations
             .contains(vk::SubgroupFeatureFlags::QUAD);
+
+    // Vulkan 1.0 Instance 可能略過填充 VkPhysicalDeviceSubgroupProperties (sg_size == 0)
+    // 若實體卡驅動支援 Vulkan 1.1+ 且為 NVIDIA，安全推斷 Warp32 + Shuffle 能力
+    if sg_size == 0 && props.api_version >= vk::API_VERSION_1_1 && props.vendor_id == VENDOR_NVIDIA {
+        sg_size = 32;
+        subgroup_arith = true;
+        subgroup_shuffle = true;
+        subgroup_quad = true;
+    }
 
     let mem_props = unsafe { instance.get_physical_device_memory_properties(pdev) };
     let vram_bytes: u64 = mem_props.memory_heaps[..mem_props.memory_heap_count as usize]
