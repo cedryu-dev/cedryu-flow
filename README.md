@@ -8,10 +8,10 @@
 
 ## Validated Hardware Benchmarks (`v0.1.0`, `720p -> 1080p` 2x)
 
-| GPU Platform | Active Profile (`FlowScale 0.50`) | New Frame (Pass 1+2) | VBlank Interp (Pass 3) | Private VRAM | Dynamic Edge PSNR / SSIM | Static HUD MAE |
+| GPU Platform | Active Profile (`FlowScale 0.50` + `NES v3.0`) | New Frame (Pass 1+2) | VBlank Interp (Pass 3) | Private VRAM | Dynamic Edge PSNR / SSIM | Static HUD MAE |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Intel Iris Xe (TGL GT2)** | `IntelXeLowGrf` | `6.35 ms` | **`3.29 ms`** | **`18.34 MB`** | **`35.39 dB` / `0.9901`** | **`0.0000`** |
-| **NVIDIA GeForce MX330 (2 GB)** | `LiteFusedTinyVram` | `8.03 ms` | **`4.09 ms`** | **`18.18 MB`** | **`35.41 dB` / `0.9900`** | **`0.0000`** |
+| **Intel Iris Xe (TGL GT2)** | `IntelXeLowGrf` | `8.86 ms` | **`6.26 ms`** (`122 FPS`) | **`18.34 MB`** | **`35.35 dB` / `0.9902`** (`34.63 dB` Full) | **`0.0000`** |
+| **NVIDIA GeForce MX330 (2 GB)** | `LiteFusedTinyVram` | `8.71 ms` | **`6.91 ms`** (`118 FPS`) | **`18.18 MB`** | **`35.32 dB` / `0.9903`** (`34.66 dB` Full) | **`0.0000`** |
 
 *(Native `720p -> 720p` on NVIDIA MX330 achieves **`2.18 ms`** VBlank synthesis latency / **`187 FPS (38.56 dB PSNR)`** max engine throughput.)*
 

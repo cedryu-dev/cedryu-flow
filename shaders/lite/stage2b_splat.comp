@@ -90,8 +90,8 @@ void main() {
 
     const ivec2 offs[12] = ivec2[12](
         ivec2( 8,  0), ivec2(-8,  0), ivec2( 0,  8), ivec2( 0, -8),
-        ivec2( 7,  7), ivec2(-7,  7), ivec2( 7, -7), ivec2(-7, -7),
-        ivec2(19,  0), ivec2(-19, 0), ivec2( 0, 19), ivec2( 0,-19)
+        ivec2( 9,  9), ivec2(-9,  9), ivec2( 9, -9), ivec2(-9, -9),
+        ivec2(26,  0), ivec2(-26, 0), ivec2( 0, 22), ivec2( 0,-22)
     );
 
     if (!magno_converged) {
@@ -150,10 +150,7 @@ void main() {
             }
         }
 
-        if (best_cost1 > 0.026 && guide_w > 0.12) {
-            float heal_t = smoothstep(0.026, 0.058, best_cost1) * clamp(guide_w * 1.4, 0.0, 0.92);
-            best_v1 = mix(best_v1, v_guide, heal_t);
-        }
+        // Rotation-safe: never linearly average multi-tooth vectors into invalid chord midpoints!
     }
 
     float out_conf1 = is_hud ? 1.0 : clamp(min(max(best_conf1, 0.20), 1.0 - best_cost1 * 2.2), 0.0, 1.0);
@@ -195,9 +192,11 @@ void main() {
         }
 
         if (best_cost0 > 0.0085) {
-            const ivec2 fwd_offs[8] = ivec2[8](
-                ivec2( 9,  0), ivec2(-9,  0), ivec2( 0,  9), ivec2( 0, -9),
-                ivec2(18,  0), ivec2(-18, 0), ivec2( 0, 18), ivec2( 0,-18)
+            const ivec2 fwd_offs[16] = ivec2[16](
+                ivec2( 8,  0), ivec2(-8,  0), ivec2( 0,  8), ivec2( 0, -8),
+                ivec2( 7,  7), ivec2(-7,  7), ivec2( 7, -7), ivec2(-7, -7),
+                ivec2(18,  0), ivec2(-18, 0), ivec2( 0, 18), ivec2( 0,-18),
+                ivec2(13, 13), ivec2(-13, 13), ivec2(13,-13), ivec2(-13,-13)
             );
             if (dot(best_v0, best_v0) > 0.16) {
                 float c_zero = patch_cost_fwd_5tap(gid, vec2(0.0), flow_size, inv_flow, lab_p) + 0.0004;
@@ -205,7 +204,7 @@ void main() {
                     best_cost0 = c_zero; best_v0 = vec2(0.0); best_conf0 = 0.85;
                 }
             }
-            for (int k = 0; k < 8; ++k) {
+            for (int k = 0; k < 16; ++k) {
                 ivec2 np = clamp(gid + fwd_offs[k], ivec2(0), flow_size - 1);
                 vec4 nfd = texelFetch(u_RefinedFlowTex, np, 0);
                 if (dot(nfd.xy - best_v0, nfd.xy - best_v0) < 0.20) continue;
@@ -243,26 +242,27 @@ void main() {
     s_lab[ly][lx] = lab_p;
     barrier();
 
-    if (!magno_static && best_cost0 > 0.026) {
-        float w_sum0 = exp2(-best_cost0 * 45.0) * 0.25;
-        vec2  v_sum0 = best_v0 * w_sum0;
-        const ivec2 h_offs[8] = ivec2[8](
-            ivec2(-3, 0), ivec2(3, 0), ivec2(0, -3), ivec2(0, 3),
+    if (!magno_static && best_cost0 > 0.022) {
+        // Rotation-safe Discrete Same-Color Occlusion Heal: picks the single cleanest same-color neighbor without linear vector mushing!
+        float best_nb_score = best_cost0;
+        vec2  best_nb_v0    = best_v0;
+        const ivec2 h_offs[12] = ivec2[12](
+            ivec2(-2, 0), ivec2(2, 0), ivec2(0, -2), ivec2(0, 2),
+            ivec2(-4, -4), ivec2(4, -4), ivec2(-4, 4), ivec2(4, 4),
             ivec2(-6, 0), ivec2(6, 0), ivec2(0, -6), ivec2(0, 6)
         );
-        for (int k = 0; k < 8; ++k) {
+        for (int k = 0; k < 12; ++k) {
             int nx = clamp(lx + h_offs[k].x, 0, 15);
             int ny = clamp(ly + h_offs[k].y, 0, 15);
             vec4 nv0 = s_v[ny][nx];
             vec3 dc0 = lab_p - s_lab[ny][nx];
-            float w = exp2(-dot(dc0, dc0) * 65.0 - nv0.w * 42.0);
-            v_sum0 += nv0.xy * w;
-            w_sum0 += w;
+            float col_pen = dot(dc0, dc0) * 2.2;
+            if (col_pen < 0.012 && nv0.w + col_pen + 0.004 < best_nb_score) {
+                best_nb_score = nv0.w + col_pen;
+                best_nb_v0    = nv0.xy;
+            }
         }
-        if (w_sum0 > 0.08) {
-            float heal0 = smoothstep(0.026, 0.058, best_cost0) * clamp(w_sum0 * 1.4, 0.0, 0.90);
-            best_v0 = mix(best_v0, v_sum0 / w_sum0, heal0);
-        }
+        best_v0 = best_nb_v0;
     }
 
     if (in_bounds) {

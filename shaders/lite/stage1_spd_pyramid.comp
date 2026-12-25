@@ -19,6 +19,7 @@ layout(set = 0, binding = 7)  uniform usampler2D u_PrevFeatTex;
 layout(set = 0, binding = 19, rgba8ui) writeonly uniform uimage2D u_CurrFeatL3;
 
 shared float s_L[18][19];
+shared float s_C[18][19];
 shared vec2  s_ab[16][17];
 shared vec3  s_l1[8][9];
 shared vec3  s_l2[4][5];
@@ -81,6 +82,7 @@ void main() {
         }
         vec3 lab = rgb_to_oklab_safe(raw_rgb, color_prof, pc.hdr_soft_knee_white);
         s_L[hy][hx] = lab.x;
+        s_C[hy][hx] = lab.x + 0.75 * lab.y - 0.35 * lab.z;
         if (hx >= 1 && hx <= 16 && hy >= 1 && hy <= 16) {
             s_ab[hy - 1][hx - 1] = lab.yz;
         }
@@ -101,10 +103,10 @@ void main() {
             s_L[ly + 2][lx], s_L[ly + 2][lx + 1], s_L[ly + 2][lx + 2]
         );
         uint cen = compute_census_3x3(
-            s_L[ly + 1][lx + 1],
-            s_L[ly][lx],     s_L[ly][lx + 1],     s_L[ly][lx + 2],
-            s_L[ly + 1][lx],                      s_L[ly + 1][lx + 2],
-            s_L[ly + 2][lx], s_L[ly + 2][lx + 1], s_L[ly + 2][lx + 2]
+            s_C[ly + 1][lx + 1],
+            s_C[ly][lx],     s_C[ly][lx + 1],     s_C[ly][lx + 2],
+            s_C[ly + 1][lx],                      s_C[ly + 1][lx + 2],
+            s_C[ly + 2][lx], s_C[ly + 2][lx + 1], s_C[ly + 2][lx + 2]
         );
         uvec4 packed_l0 = pack_oklab_census(vec3(c, s_ab[ly][lx]), cen);
         imageStore(u_CurrFeatL0, gid, packed_l0);
@@ -142,12 +144,13 @@ void main() {
         if (gid1.x < l1_size.x && gid1.y < l1_size.y) {
             int xm = max(lx1 - 1, 0), xp = min(lx1 + 1, 7);
             int ym = max(ly1 - 1, 0), yp = min(ly1 + 1, 7);
-            float c = s_l1[ly1][lx1].x;
+            const vec3 cw = vec3(1.0, 0.75, -0.35);
+            float c = dot(s_l1[ly1][lx1], cw);
             uint cen1 = compute_census_3x3(
                 c,
-                s_l1[ym][xm].x, s_l1[ym][lx1].x, s_l1[ym][xp].x,
-                s_l1[ly1][xm].x,                 s_l1[ly1][xp].x,
-                s_l1[yp][xm].x, s_l1[yp][lx1].x, s_l1[yp][xp].x
+                dot(s_l1[ym][xm], cw), dot(s_l1[ym][lx1], cw), dot(s_l1[ym][xp], cw),
+                dot(s_l1[ly1][xm], cw),                         dot(s_l1[ly1][xp], cw),
+                dot(s_l1[yp][xm], cw), dot(s_l1[yp][lx1], cw), dot(s_l1[yp][xp], cw)
             );
             imageStore(u_CurrFeatL1, gid1, pack_oklab_census(s_l1[ly1][lx1], cen1));
         }
@@ -172,12 +175,13 @@ void main() {
         if (gid2.x < l2_size.x && gid2.y < l2_size.y) {
             int xm = max(lx2 - 1, 0), xp = min(lx2 + 1, 3);
             int ym = max(ly2 - 1, 0), yp = min(ly2 + 1, 3);
-            float c = s_l2[ly2][lx2].x;
+            const vec3 cw = vec3(1.0, 0.75, -0.35);
+            float c = dot(s_l2[ly2][lx2], cw);
             uint cen2 = compute_census_3x3(
                 c,
-                s_l2[ym][xm].x, s_l2[ym][lx2].x, s_l2[ym][xp].x,
-                s_l2[ly2][xm].x,                 s_l2[ly2][xp].x,
-                s_l2[yp][xm].x, s_l2[yp][lx2].x, s_l2[yp][xp].x
+                dot(s_l2[ym][xm], cw), dot(s_l2[ym][lx2], cw), dot(s_l2[ym][xp], cw),
+                dot(s_l2[ly2][xm], cw),                         dot(s_l2[ly2][xp], cw),
+                dot(s_l2[yp][xm], cw), dot(s_l2[yp][lx2], cw), dot(s_l2[yp][xp], cw)
             );
             imageStore(u_CurrFeatL2, gid2, pack_oklab_census(s_l2[ly2][lx2], cen2));
         }

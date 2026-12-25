@@ -1,0 +1,4 @@
+# Exclude internal benchmark, evaluation, and interactive verification scripts from GitHub Linguist stats
+tools/** linguist-vendored
+tests/** linguist-vendored
+*.py linguist-documentation

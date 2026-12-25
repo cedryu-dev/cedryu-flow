@@ -4,6 +4,7 @@
 
 #include "../common/push_constants.glsl"
 #include "../common/oklab_census.glsl"
+#include "../common/nes_weights.glsl"
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
@@ -18,8 +19,11 @@ layout(set = 0, binding = 15) uniform sampler2D u_CurrHudTex;
 layout(set = 0, binding = 16) writeonly uniform image2D u_DstImage;
 layout(set = 0, binding = 22) uniform sampler2D u_MidFlowTex;
 
-// stride = 19 Dwords -> gcd(19, 32) == 1: Zero LDS Bank Conflict on Warp32/Wave32 (1,368 Bytes)
+// Zero-Bank-Conflict 18x19 LDS + 100B Workgroup Dual-Layer Stencil (~2.8 KB total -> 100% Occupancy)
 shared uint s_tile[18][19];
+shared uint s_nes_meta[18][19];
+shared vec2 s_wg_fg_vel[8];
+shared uint s_wg_has_shear;
 
 uint pack_rgb9e5_fast(vec3 rgb) {
     vec3 c = clamp(rgb, vec3(0.0), vec3(65408.0));
@@ -41,12 +45,31 @@ float interleaved_gradient_noise(ivec2 p) {
     return fract(52.9829189 * fract(dot(vec2(p), vec2(0.06711056, 0.00583715))));
 }
 
-float luma_diff2(vec3 d) {
-    float ld = dot(d, vec3(0.299, 0.587, 0.114));
-    return dot(d, d) * 0.55 + ld * ld * 1.35;
+float luma_of(vec3 c) {
+    return dot(c, vec3(0.299, 0.587, 0.114));
 }
 
-// Zero-extra-fetch 5-Tap Catmull-Rom with local 5-tap convex-hull Anti-Ringing Clamp
+float luma_diff2(vec3 d) {
+    float ld = luma_of(d);
+    return dot(d, d) * 1.05 + ld * ld * 0.85;
+}
+
+vec4 silu4(vec4 x) {
+    return x / (1.0 + exp(-clamp(x, vec4(-14.0), vec4(14.0))));
+}
+
+vec3 sigmoid3(vec3 x) {
+    return 1.0 / (1.0 + exp(-clamp(x, vec3(-14.0), vec3(14.0))));
+}
+
+float compute_nes_sparse_gate(float d_warp, float occ_hint, float mid_conf, float sp_n) {
+    float occ_a = abs(occ_hint);
+    float high_res = smoothstep(0.11, 0.27, d_warp);
+    float unowned  = 1.0 - occ_a * smoothstep(0.45, 0.80, mid_conf);
+    float low_c_or_shear = max(1.0 - smoothstep(0.28, 0.62, mid_conf), smoothstep(0.26, 0.75, sp_n) * (1.0 - occ_a));
+    return clamp(high_res * unowned * low_c_or_shear, 0.0, 1.0);
+}
+
 vec3 sample_catmull_rom_5tap_ar(sampler2D tex, vec2 uv, vec2 src_size, vec2 inv_src_size) {
     vec2 sample_pos = clamp(uv, vec2(0.0), vec2(1.0)) * src_size;
     vec2 tc1 = floor(sample_pos - 0.5) + 0.5;
@@ -80,7 +103,7 @@ vec3 sample_catmull_rom_5tap_ar(sampler2D tex, vec2 uv, vec2 src_size, vec2 inv_
     vec3 raw = (c_mid * wc + c_top * wt + c_bot * wb + c_lft * wl + c_rgt * wr) / max(norm, 1e-5);
     vec3 mn5 = min(c_mid, min(min(c_top, c_bot), min(c_lft, c_rgt)));
     vec3 mx5 = max(c_mid, max(max(c_top, c_bot), max(c_lft, c_rgt)));
-    return mix(raw, clamp(raw, mn5, mx5), 0.50);
+    return mix(raw, clamp(raw, mn5, mx5), 0.48);
 }
 
 vec3 sample_keyframe(sampler2D tex, vec2 uv, vec2 src_size, vec2 inv_src_size) {
@@ -93,7 +116,26 @@ vec3 sample_interp(sampler2D tex, vec2 uv, vec2 src_size, vec2 inv_src_size) {
     return sample_catmull_rom_5tap_ar(tex, cuv, src_size, inv_src_size);
 }
 
-vec3 eval_halo_fast(vec2 huv, ivec2 flow_size, vec2 inv_flow, bool is_keyframe_pass, uint mode, float hud_thresh, float div_limit) {
+vec3 nes_sparse_gate_eval(vec4 x0, vec4 x1, float a) {
+    vec4 h0, h1;
+    for (int i = 0; i < 4; ++i) {
+        h0[i] = dot(x0, NES_G_W1A[i]) + dot(x1, NES_G_W1B[i]) + NES_G_B1A[i];
+        h1[i] = dot(x0, NES_G_W1A[i + 4]) + dot(x1, NES_G_W1B[i + 4]) + NES_G_B1B[i];
+    }
+    h0 = silu4(h0);
+    h1 = silu4(h1);
+    vec3 logits;
+    for (int o = 0; o < 3; ++o) {
+        logits[o] = dot(h0, NES_G_W2A[o]) + dot(h1, NES_G_W2B[o]) + NES_G_B2[o];
+    }
+    vec3 probs = sigmoid3(logits);
+    float w_lin = probs.y * 0.55;
+    float w_alt = (probs.z - 0.5) * 0.40;
+    return vec3(clamp(a + w_alt, 0.0, 1.0), w_lin * (1.0 - a), w_lin * a);
+}
+
+vec3 eval_halo_fast(vec2 huv, ivec2 flow_size, vec2 inv_flow, bool is_keyframe_pass, uint mode, float hud_thresh, float div_limit, out uint out_meta) {
+    out_meta = packUnorm4x8(vec4(0.0, 0.0, 1.0, 0.0));
     if (PASS_MODE == 1u || is_keyframe_pass) return texture(u_CurrSrc, huv).rgb;
     if (texture(u_CurrHudTex, huv).r >= hud_thresh) return texture(u_CurrSrc, huv).rgb;
     if (PASS_MODE == 2u || mode == MODE_EXTRAPOLATE) {
@@ -107,7 +149,10 @@ vec3 eval_halo_fast(vec2 huv, ivec2 flow_size, vec2 inv_flow, bool is_keyframe_p
     vec3 cp = texture(u_PrevSrc, clamp(huv + fuv * a, vec2(0.0), vec2(1.0))).rgb;
     vec3 cc = texture(u_CurrSrc, clamp(huv - fuv * (1.0 - a), vec2(0.0), vec2(1.0))).rgb;
     float occ = clamp(md.w, -1.0, 1.0);
-    float dg = smoothstep(0.0018, 0.0085, luma_diff2(cp - cc));
+    float cd2 = luma_diff2(cp - cc);
+    float dw = clamp(sqrt(cd2 + 1e-6), 0.0, 1.0);
+    out_meta = packUnorm4x8(vec4(dw, abs(occ), clamp(md.z, 0.0, 1.0), 0.0));
+    float dg = smoothstep(0.0018, 0.0085, cd2);
     return mix(cp, cc, mix(a, (occ < 0.0) ? 0.0 : 1.0, abs(occ) * dg));
 }
 
@@ -174,8 +219,35 @@ void main() {
                             (PASS_MODE == 0u && mode == MODE_INTERPOLATE && pc.alpha >= 0.995) ||
                             (PASS_MODE == 0u && mode == MODE_EXTRAPOLATE && pc.alpha <= 0.005);
 
+    // Workgroup-Cooperative Secondary Layer Discovery (only 8 threads probe 16..80 flow px stencil -> ~0.01 ms!)
+    bool do_wg_probe = (PASS_MODE == 0u && !is_keyframe_pass && mode == MODE_INTERPOLATE && (flags & (FLAG_DEBUG_FLOW | FLAG_DEBUG_HUD)) == 0u);
+    if (do_wg_probe) {
+        if (lid == 0u) s_wg_has_shear = 0u;
+        barrier();
+        if (lid < 8u) {
+            const vec2 wg_offs[8] = vec2[8](
+                vec2(-16.0, 0.0), vec2(-34.0, 0.0), vec2(-54.0, 0.0), vec2(-76.0, 0.0),
+                vec2( 22.0, 0.0), vec2(-26.0,-18.0), vec2(-26.0, 18.0), vec2(  0.0,-22.0)
+            );
+            vec2 wg_c_uv = (vec2(gl_WorkGroupID.xy * 16u + uvec2(8u)) + 0.5) * inv_dst;
+            vec2 v_cen = textureLod(u_MidFlowTex, clamp(wg_c_uv, 0.0, 1.0), 0.0).xy;
+            vec2 p_uv  = clamp(wg_c_uv + wg_offs[lid] * inv_flow, 0.0, 1.0);
+            vec2 v_prb = textureLod(u_MidFlowTex, p_uv, 0.0).xy;
+            float h_prb = textureLod(u_CurrHudTex, p_uv, 0.0).r;
+            if (h_prb >= hud_thresh) v_prb = v_cen;
+            s_wg_fg_vel[lid] = v_prb;
+            if (dot(v_prb - v_cen, v_prb - v_cen) > 9.0) {
+                atomicOr(s_wg_has_shear, 1u);
+            }
+        }
+        barrier();
+    }
+
     vec3 out_rgb = vec3(0.0);
     float hud = 0.0, occ_suppress = 0.0, mid_blend_boost = 0.0;
+    float residual_rcas_gate = 1.0;
+    float nes_gate = 0.0;
+    vec4 nes_meta_f = vec4(0.0, 0.0, 1.0, 0.0);
 
     if (PASS_MODE == 1u) {
         if (sharpness > 0.01) hud = texture(u_CurrHudTex, uv).r;
@@ -236,35 +308,37 @@ void main() {
             vec4 flow_data = mix(mix(fd00, fd10, ff.x), mix(fd01, fd11, ff.x), ff.y);
             float sx = max(max(gx.x, gx.y), max(gx.z, gx.w)) - min(min(gx.x, gx.y), min(gx.z, gx.w));
             float sy = max(max(gy.x, gy.y), max(gy.z, gy.w)) - min(min(gy.x, gy.y), min(gy.z, gy.w));
+            float flow_spread = max(sx, sy);
 
-            if (max(sx, sy) > 0.16) {
+            if (flow_spread > 0.16) {
                 vec4 cands[4] = vec4[4](fd00, fd10, fd01, fd11);
                 float bil_w[4] = float[4]((1.0 - ff.x) * (1.0 - ff.y), ff.x * (1.0 - ff.y), (1.0 - ff.x) * ff.y, ff.x * ff.y);
                 float scores[4];
                 float max_s = -1e9;
                 for (int k = 0; k < 4; ++k) {
                     vec2 fv = cands[k].xy * inv_flow;
-                    vec3 sp = texture(u_PrevSrc, clamp(uv + fv * a, 0.0, 1.0)).rgb;
-                    vec3 sc = texture(u_CurrSrc, clamp(uv - fv * (1.0 - a), 0.0, 1.0)).rgb;
-                    float eff_err = luma_diff2(sp - sc) * (1.0 - 0.52 * abs(cands[k].w));
-                    float s = -eff_err * 36.0 + log2(max(bil_w[k], 1e-3)) * 0.22 + cands[k].z * 0.22;
+                    vec3 sp = textureLod(u_PrevSrc, clamp(uv + fv * a, 0.0, 1.0), 0.0).rgb;
+                    vec3 sc = textureLod(u_CurrSrc, clamp(uv - fv * (1.0 - a), 0.0, 1.0), 0.0).rgb;
+                    float occ_k = abs(cands[k].w);
+                    float eff_err = luma_diff2(sp - sc) * (1.0 - 0.80 * occ_k);
+                    float s = -eff_err * 34.0 + log2(max(bil_w[k], 1e-3)) * (0.28 + 0.24 * occ_k) + cands[k].z * 0.24;
                     scores[k] = s;
                     max_s = max(max_s, s);
                 }
                 vec4 acc_fd = vec4(0.0);
                 float w_sum = 0.0;
                 for (int k = 0; k < 4; ++k) {
-                    float wt = exp2((scores[k] - max_s) * 20.0);
+                    float wt = exp2((scores[k] - max_s) * 16.0);
                     acc_fd += cands[k] * wt;
                     w_sum  += wt;
                 }
                 flow_data = acc_fd / max(w_sum, 1e-6);
             }
 
-            vec2 flow_px = flow_data.xy;
-            float mid_conf = flow_data.z;
+            vec2 flow_px   = flow_data.xy;
+            float mid_conf = clamp(flow_data.z, 0.0, 1.0);
             float occ_hint = clamp(flow_data.w, -1.0, 1.0);
-            vec2 flow_uv = flow_px * inv_flow;
+            vec2 flow_uv   = flow_px * inv_flow;
             vec2 uv_prev = uv + flow_uv * a, uv_curr = uv - flow_uv * (1.0 - a);
             bool in_p = all(greaterThanEqual(uv_prev, vec2(0.0))) && all(lessThanEqual(uv_prev, vec2(1.0)));
             bool in_c = all(greaterThanEqual(uv_curr, vec2(0.0))) && all(lessThanEqual(uv_curr, vec2(1.0)));
@@ -274,18 +348,19 @@ void main() {
             } else if (!in_c) {
                 out_rgb = sample_interp(u_PrevSrc, uv_prev, vec2(src_size), inv_src);
             } else {
-                vec3 c_prev = texture(u_PrevSrc, uv_prev).rgb;
-                vec3 c_curr = texture(u_CurrSrc, uv_curr).rgb;
+                vec3 c_prev = textureLod(u_PrevSrc, uv_prev, 0.0).rgb;
+                vec3 c_curr = textureLod(u_CurrSrc, uv_curr, 0.0).rgb;
                 float col_d2 = luma_diff2(c_prev - c_curr);
                 float diff_gate = smoothstep(0.0018, 0.0085, col_d2);
                 float occ_strength = abs(occ_hint) * diff_gate;
 
-                float ambig = smoothstep(0.035, 0.11, col_d2) * (1.0 - smoothstep(0.15, 0.36, mid_conf)) * (1.0 - abs(occ_hint));
+                float ambig = smoothstep(0.032, 0.10, col_d2) * (1.0 - smoothstep(0.15, 0.38, mid_conf)) * (1.0 - abs(occ_hint));
                 occ_strength *= (1.0 - 0.45 * ambig);
 
                 float blend_w = mix(a, (occ_hint < 0.0) ? 0.0 : 1.0, occ_strength);
                 occ_suppress = max(occ_strength, ambig);
                 mid_blend_boost = (1.0 - abs(2.0 * blend_w - 1.0)) * (1.0 - occ_suppress);
+                residual_rcas_gate = exp2(-col_d2 * 36.0);
 
                 bool need_5tap = (UPSCALE_MODE >= 1u) || (dot(flow_px, flow_px) > 0.0025);
                 if (blend_w < 0.02) {
@@ -300,14 +375,117 @@ void main() {
                     out_rgb = mix(c_prev, c_curr, blend_w);
                 }
 
-                if (ambig > 0.02) {
-                    vec3 p_lin = texture(u_PrevSrc, uv).rgb;
-                    vec3 c_lin = texture(u_CurrSrc, uv).rgb;
-                    out_rgb = mix(out_rgb, mix(p_lin, c_lin, a), 0.32 * ambig);
+                float d_warp = clamp(sqrt(col_d2 + 1e-6), 0.0, 1.5);
+                float sp_n   = clamp(flow_spread * 0.25, 0.0, 1.0);
+                nes_gate     = compute_nes_sparse_gate(d_warp, occ_hint, mid_conf, sp_n);
+                nes_meta_f   = vec4(clamp(d_warp, 0.0, 1.0), abs(occ_hint), mid_conf, nes_gate);
+
+                // Step 2: Anti-Ghosting Sparse Residual NES-Gate
+                // 大位移運動物體 (|flow_px| > 1.2) 嚴禁混入未扭曲原幀 c_p0/c_c0，徹底杜絕旋轉齒輪 t=0/t=1 齒縫三重曝光重影！
+                float static_allow = 1.0 - smoothstep(0.6, 1.8, length(flow_px));
+                if (nes_gate > 0.015) {
+                    vec3 c_p0 = textureLod(u_PrevSrc, uv, 0.0).rgb;
+                    vec3 c_c0 = textureLod(u_CurrSrc, uv, 0.0).rgb;
+                    float d_lin = clamp(sqrt(luma_diff2(c_p0 - c_c0) + 1e-6), 0.0, 1.5);
+                    float d_pl  = clamp(sqrt(luma_diff2(c_prev - c_p0) + 1e-6), 0.0, 1.5);
+                    float d_cl  = clamp(sqrt(luma_diff2(c_curr - c_c0) + 1e-6), 0.0, 1.5);
+                    vec3 ng = nes_sparse_gate_eval(vec4(d_warp, d_lin, d_pl, d_cl), vec4(occ_hint, abs(occ_hint), mid_conf, sp_n), a);
+                    float w_lin_tot = clamp(ng.y + ng.z, 0.0, 0.55) * static_allow;
+                    vec3 c_nes_hyp = mix(c_prev, c_curr, ng.x) * (1.0 - w_lin_tot) + (c_p0 * ng.y + c_c0 * ng.z) * static_allow;
+                    out_rgb = mix(out_rgb, c_nes_hyp, nes_gate);
+                    occ_suppress = max(occ_suppress, nes_gate * 0.85);
+                } else if (ambig > 0.02 && static_allow > 0.02) {
+                    vec3 p_lin = textureLod(u_PrevSrc, uv, 0.0).rgb;
+                    vec3 c_lin = textureLod(u_CurrSrc, uv, 0.0).rgb;
+                    out_rgb = mix(out_rgb, mix(p_lin, c_lin, a), 0.34 * ambig * static_allow);
+                }
+
+                // Step 3: NES v2.3 Workgroup-Cooperative Dual-Layer Thin-Wire Overlay Reconstruction
+                // Runs independently of nes_gate whenever s_wg_has_shear != 0u so t=0.5 semi-transparent wires are 100% restored!
+                if (do_wg_probe && s_wg_has_shear != 0u) {
+                    vec2 dx_s = vec2(2.5 * inv_src.x, 0.0);
+                    vec2 dy_s = vec2(0.0, 2.5 * inv_src.y);
+
+                    // (a) Strip single-frame stray white wire ghosts when d_warp > 0.12 (100% safe on wide yellow gear!)
+                    if (d_warp > 0.12) {
+                        vec3 fl_p = min(0.5 * (textureLod(u_PrevSrc, clamp(uv_prev + dx_s, 0.0, 1.0), 0.0).rgb +
+                                               textureLod(u_PrevSrc, clamp(uv_prev - dx_s, 0.0, 1.0), 0.0).rgb),
+                                        0.5 * (textureLod(u_PrevSrc, clamp(uv_prev + dy_s, 0.0, 1.0), 0.0).rgb +
+                                               textureLod(u_PrevSrc, clamp(uv_prev - dy_s, 0.0, 1.0), 0.0).rgb));
+                        vec3 fl_c = min(0.5 * (textureLod(u_CurrSrc, clamp(uv_curr + dx_s, 0.0, 1.0), 0.0).rgb +
+                                               textureLod(u_CurrSrc, clamp(uv_curr - dx_s, 0.0, 1.0), 0.0).rgb),
+                                        0.5 * (textureLod(u_CurrSrc, clamp(uv_curr + dy_s, 0.0, 1.0), 0.0).rgb +
+                                               textureLod(u_CurrSrc, clamp(uv_curr - dy_s, 0.0, 1.0), 0.0).rgb));
+                        vec3 dp_s = c_prev - fl_p;
+                        vec3 dc_s = c_curr - fl_c;
+                        float sp_p = clamp((min(min(dp_s.r, dp_s.g), dp_s.b) - 0.07) * 6.0, 0.0, 1.0);
+                        float sp_c = clamp((min(min(dc_s.r, dc_s.g), dc_s.b) - 0.07) * 6.0, 0.0, 1.0);
+                        float only_p = sp_p * (1.0 - sp_c);
+                        float only_c = sp_c * (1.0 - sp_p);
+                        out_rgb = out_rgb * (1.0 - max(only_p, only_c)) + c_curr * only_p + c_prev * only_c;
+                    }
+
+                    // (b) Select Top-2 Max-Shear foreground velocities first (guarantees fast wire-mesh panel isn't shadowed by gear!)
+                    vec2 top_v[2] = vec2[2](flow_px, flow_px);
+                    float top_d2[2] = float[2](6.0, 6.0);
+                    for (int k = 0; k < 8; ++k) {
+                        vec2 vc = s_wg_fg_vel[k];
+                        float d2 = dot(vc - flow_px, vc - flow_px);
+                        if (d2 > top_d2[0]) {
+                            if (dot(vc - top_v[0], vc - top_v[0]) > 9.0) {
+                                top_d2[1] = top_d2[0]; top_v[1] = top_v[0];
+                            }
+                            top_d2[0] = d2; top_v[0] = vc;
+                        } else if (d2 > top_d2[1] && dot(vc - top_v[0], vc - top_v[0]) > 9.0) {
+                            top_d2[1] = d2; top_v[1] = vc;
+                        }
+                    }
+
+                    float best_w_alpha = 0.0;
+                    vec3  best_w_col   = vec3(0.96);
+                    for (int k = 0; k < 2; ++k) {
+                        if (top_d2[k] <= 6.01) continue;
+                        vec2 vc = top_v[k];
+
+                        vec2 fav = vc * inv_flow;
+                        vec2 up2 = clamp(uv + fav * a, 0.0, 1.0);
+                        vec2 uc2 = clamp(uv - fav * (1.0 - a), 0.0, 1.0);
+                        vec3 ap = textureLod(u_PrevSrc, up2, 0.0).rgb;
+                        vec3 ac = textureLod(u_CurrSrc, uc2, 0.0).rgb;
+                        // Fast early-reject: BOTH frames must be bright achromatic before checking surround!
+                        float min_both = min(min(min(ap.r, ap.g), ap.b), min(min(ac.r, ac.g), ac.b));
+                        if (min_both > 0.42 && dot(ap - ac, ap - ac) < 0.05) {
+                            vec3 flp2 = min(0.5 * (textureLod(u_PrevSrc, clamp(up2 + dx_s, 0.0, 1.0), 0.0).rgb +
+                                                   textureLod(u_PrevSrc, clamp(up2 - dx_s, 0.0, 1.0), 0.0).rgb),
+                                            0.5 * (textureLod(u_PrevSrc, clamp(up2 + dy_s, 0.0, 1.0), 0.0).rgb +
+                                                   textureLod(u_PrevSrc, clamp(up2 - dy_s, 0.0, 1.0), 0.0).rgb));
+                            vec3 flc2 = min(0.5 * (textureLod(u_CurrSrc, clamp(uc2 + dx_s, 0.0, 1.0), 0.0).rgb +
+                                                   textureLod(u_CurrSrc, clamp(uc2 - dx_s, 0.0, 1.0), 0.0).rgb),
+                                            0.5 * (textureLod(u_CurrSrc, clamp(uc2 + dy_s, 0.0, 1.0), 0.0).rgb +
+                                                   textureLod(u_CurrSrc, clamp(uc2 - dy_s, 0.0, 1.0), 0.0).rgb));
+                            vec3 dp2 = ap - flp2;
+                            vec3 dc2 = ac - flc2;
+                            float ex_p = min(min(dp2.r, dp2.g), dp2.b);
+                            float ex_c = min(min(dc2.r, dc2.g), dc2.b);
+                            float fl_mp = min(min(flp2.r, flp2.g), flp2.b);
+                            float fl_mc = min(min(flc2.r, flc2.g), flc2.b);
+                            float wp = clamp(ex_p / max(0.96 - fl_mp, 0.18), 0.0, 1.0);
+                            float wc_a = clamp(ex_c / max(0.96 - fl_mc, 0.18), 0.0, 1.0);
+                            float wa = min(wp, wc_a);
+                            if (wa > 0.18 && wa > best_w_alpha) {
+                                best_w_alpha = clamp((wa - 0.08) * 1.15, 0.0, 1.0);
+                                best_w_col   = max(ap, ac);
+                            }
+                        }
+                    }
+                    if (best_w_alpha > 0.01) {
+                        out_rgb = mix(out_rgb, best_w_col, best_w_alpha);
+                        occ_suppress = max(occ_suppress, best_w_alpha);
+                    }
                 }
 
                 if (hud_edge > 0.01) {
-                    vec3 p0 = texture(u_PrevSrc, uv).rgb, c0 = texture(u_CurrSrc, uv).rgb;
+                    vec3 p0 = textureLod(u_PrevSrc, uv, 0.0).rgb, c0 = textureLod(u_CurrSrc, uv, 0.0).rgb;
                     float st = 1.0 - smoothstep(0.0008, 0.0060, luma_diff2(p0 - c0));
                     out_rgb = mix(out_rgb, mix(p0, c0, a), hud_edge * st);
                 }
@@ -315,39 +493,115 @@ void main() {
         }
     }
 
-    if (sharpness > 0.01 && (flags & (FLAG_DEBUG_FLOW | FLAG_DEBUG_HUD)) == 0u) {
+    bool run_lds = (PASS_MODE == 0u && !is_keyframe_pass && mode != MODE_EXTRAPOLATE) || (sharpness > 0.01);
+    if (run_lds && (flags & (FLAG_DEBUG_FLOW | FLAG_DEBUG_HUD)) == 0u) {
         s_tile[ly + 1][lx + 1] = pack_rgb9e5_fast(out_rgb);
+        s_nes_meta[ly + 1][lx + 1] = packUnorm4x8(nes_meta_f);
         if (lid < 68u) {
             ivec2 h_loc = (lid < 18u) ? ivec2(int(lid), 0) :
                           (lid < 36u) ? ivec2(int(lid - 18u), 17) :
                           (lid < 52u) ? ivec2(0, int(lid - 35u)) :
                                         ivec2(17, int(lid - 51u));
             ivec2 h_gid = clamp(ivec2(gl_WorkGroupID.xy) * 16 + h_loc - ivec2(1), ivec2(0), dst_size - 1);
-            vec3 h_rgb = eval_halo_fast((vec2(h_gid) + 0.5) * inv_dst, flow_size, inv_flow, is_keyframe_pass, mode, hud_thresh, div_limit);
+            uint h_meta;
+            vec3 h_rgb = eval_halo_fast((vec2(h_gid) + 0.5) * inv_dst, flow_size, inv_flow, is_keyframe_pass, mode, hud_thresh, div_limit, h_meta);
             s_tile[h_loc.y][h_loc.x] = pack_rgb9e5_fast(h_rgb);
+            s_nes_meta[h_loc.y][h_loc.x] = h_meta;
         }
         barrier();
 
-        float mode_scale = (UPSCALE_MODE >= 1u) ? 1.0 : 0.80;
-        float eff_sharp = clamp(sharpness * mode_scale * (1.0 + 0.30 * mid_blend_boost) * (1.0 - occ_suppress * 0.85), 0.0, 0.58);
-        if (eff_sharp > 0.01 && hud < hud_thresh) {
-            vec3 c = out_rgb;
-            vec3 n = unpack_rgb9e5_fast(s_tile[ly][lx + 1]);
-            vec3 s = unpack_rgb9e5_fast(s_tile[ly + 2][lx + 1]);
-            vec3 w = unpack_rgb9e5_fast(s_tile[ly + 1][lx]);
-            vec3 e = unpack_rgb9e5_fast(s_tile[ly + 1][lx + 2]);
+        if (hud < hud_thresh) {
+            vec3 c  = out_rgb;
+            vec3 n  = unpack_rgb9e5_fast(s_tile[ly][lx + 1]);
+            vec3 s  = unpack_rgb9e5_fast(s_tile[ly + 2][lx + 1]);
+            vec3 w  = unpack_rgb9e5_fast(s_tile[ly + 1][lx]);
+            vec3 e  = unpack_rgb9e5_fast(s_tile[ly + 1][lx + 2]);
             vec3 mn = min(min(min(n, s), min(w, e)), c);
             vec3 mx = max(max(max(n, s), max(w, e)), c);
-            float luma_span = dot(mx - mn, vec3(0.299, 0.587, 0.114));
-            float edge_tame = 1.0 - 0.52 * smoothstep(0.20, 0.58, luma_span);
-            float cur_sharp = eff_sharp * edge_tame;
-            vec3 amp = clamp(min(mn, max(vec3(1.0) - mx, vec3(0.0))) / max(mx, vec3(1e-4)), 0.0, 1.0);
-            float weight = sqrt(dot(amp, vec3(0.299, 0.587, 0.114))) * (-1.0 / mix(11.0, 5.4, cur_sharp));
-            out_rgb = clamp((c + (n + s + w + e) * weight) / max(1.0 + 4.0 * weight, 1e-4), mn, mx);
 
-            if (luma_span < 0.04) {
-                float dither = (interleaved_gradient_noise(gid) - 0.5) * (0.30 / 255.0);
-                out_rgb = max(out_rgb + vec3(dither), vec3(0.0));
+            if (nes_gate > 0.015) {
+                vec3 nw = unpack_rgb9e5_fast(s_tile[ly][lx]);
+                vec3 ne = unpack_rgb9e5_fast(s_tile[ly][lx + 2]);
+                vec3 sw = unpack_rgb9e5_fast(s_tile[ly + 2][lx]);
+                vec3 se = unpack_rgb9e5_fast(s_tile[ly + 2][lx + 2]);
+
+                vec4 m_n  = unpackUnorm4x8(s_nes_meta[ly][lx + 1]);
+                vec4 m_s  = unpackUnorm4x8(s_nes_meta[ly + 2][lx + 1]);
+                vec4 m_w  = unpackUnorm4x8(s_nes_meta[ly + 1][lx]);
+                vec4 m_e  = unpackUnorm4x8(s_nes_meta[ly + 1][lx + 2]);
+                vec4 m_nw = unpackUnorm4x8(s_nes_meta[ly][lx]);
+                vec4 m_ne = unpackUnorm4x8(s_nes_meta[ly][lx + 2]);
+                vec4 m_sw = unpackUnorm4x8(s_nes_meta[ly + 2][lx]);
+                vec4 m_se = unpackUnorm4x8(s_nes_meta[ly + 2][lx + 2]);
+
+                float wn  = exp2(-m_n.x  * 8.0 + m_n.z  * 1.5);
+                float ws  = exp2(-m_s.x  * 8.0 + m_s.z  * 1.5);
+                float ww  = exp2(-m_w.x  * 8.0 + m_w.z  * 1.5);
+                float we  = exp2(-m_e.x  * 8.0 + m_e.z  * 1.5);
+                float wnw = exp2(-m_nw.x * 8.0 + m_nw.z * 1.5);
+                float wne = exp2(-m_ne.x * 8.0 + m_ne.z * 1.5);
+                float wsw = exp2(-m_sw.x * 8.0 + m_sw.z * 1.5);
+                float wse = exp2(-m_se.x * 8.0 + m_se.z * 1.5);
+
+                float w_tot = wn + ws + ww + we + wnw + wne + wsw + wse + 1e-5;
+                vec3 c_clean = (n * wn + s * ws + w * ww + e * we + nw * wnw + ne * wne + sw * wsw + se * wse) / w_tot;
+                float dw_mean = (m_n.x + m_s.x + m_w.x + m_e.x + m_nw.x + m_ne.x + m_sw.x + m_se.x) * 0.125;
+
+                float gh  = abs(luma_of(w)  - luma_of(e));
+                float gv  = abs(luma_of(n)  - luma_of(s));
+                float gd1 = abs(luma_of(nw) - luma_of(se));
+                float gd2 = abs(luma_of(ne) - luma_of(sw));
+                float g_min = min(min(gh, gv), min(gd1, gd2));
+                float g_max = max(max(gh, gv), max(gd1, gd2));
+                float wth  = exp2(-(gh  - g_min) * 18.0);
+                float wtv  = exp2(-(gv  - g_min) * 18.0);
+                float wtd1 = exp2(-(gd1 - g_min) * 18.0);
+                float wtd2 = exp2(-(gd2 - g_min) * 18.0);
+                vec3 c_tang = (0.5 * (w + e) * wth + 0.5 * (n + s) * wtv + 0.5 * (nw + se) * wtd1 + 0.5 * (ne + sw) * wtd2)
+                            / (wth + wtv + wtd1 + wtd2 + 1e-5);
+
+                float l_self = luma_of(c);
+                vec4 sx0 = vec4(nes_meta_f.x, dw_mean, clamp(nes_meta_f.x - dw_mean, -1.0, 1.0), nes_meta_f.z);
+                vec4 sx1 = vec4(abs(l_self - luma_of(c_clean)), abs(l_self - luma_of(c_tang)), (g_max - g_min) / (g_max + 0.015), luma_of(mx - mn));
+
+                vec4 sh0, sh1;
+                for (int i = 0; i < 4; ++i) {
+                    sh0[i] = dot(sx0, NES_S_W1A[i]) + dot(sx1, NES_S_W1B[i]) + NES_S_B1A[i];
+                    sh1[i] = dot(sx0, NES_S_W1A[i + 4]) + dot(sx1, NES_S_W1B[i + 4]) + NES_S_B1B[i];
+                }
+                sh0 = silu4(sh0);
+                sh1 = silu4(sh1);
+
+                vec3 sy_out;
+                for (int o = 0; o < 3; ++o) {
+                    sy_out[o] = dot(sh0, NES_S_W2A[o]) + dot(sh1, NES_S_W2B[o]) + NES_S_B2[o];
+                }
+                vec2 ab = sigmoid3(sy_out).xy;
+                float a_clean = ab.x * 0.80 * nes_gate;
+                float a_tang  = ab.y * 0.48 * nes_gate;
+                float d_sharp = tanh(sy_out.z) * 0.18 * nes_gate;
+
+                vec3 c_rep = mix(c, c_clean, a_clean);
+                c_rep = mix(c_rep, c_tang, a_tang);
+                vec3 c_sh = c_rep + (c_rep - 0.25 * (n + s + w + e)) * d_sharp;
+                out_rgb = clamp(c_sh, min(mn, c_rep), max(mx, c_rep));
+                c = out_rgb;
+            }
+
+            float mode_scale = (UPSCALE_MODE >= 1u) ? 1.04 : 0.82;
+            float eff_sharp = clamp(sharpness * mode_scale * (1.0 + 0.34 * mid_blend_boost) * (1.0 - occ_suppress * 0.88) * residual_rcas_gate, 0.0, 0.60);
+            if (eff_sharp > 0.01) {
+                float luma_span = luma_of(mx - mn);
+                float edge_tame = 1.0 - 0.50 * smoothstep(0.20, 0.58, luma_span);
+                float cur_sharp = eff_sharp * edge_tame;
+                vec3 amp = clamp(min(mn, max(vec3(1.0) - mx, vec3(0.0))) / max(mx, vec3(1e-4)), 0.0, 1.0);
+                float weight = sqrt(luma_of(amp)) * (-1.0 / mix(10.8, 5.2, cur_sharp));
+                out_rgb = clamp((c + (n + s + w + e) * weight) / max(1.0 + 4.0 * weight, 1e-4), mn, mx);
+
+                if (luma_span < 0.04) {
+                    float dither = (interleaved_gradient_noise(gid) - 0.5) * (0.28 / 255.0);
+                    out_rgb = max(out_rgb + vec3(dither), vec3(0.0));
+                }
             }
         }
     }

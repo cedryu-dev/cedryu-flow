@@ -28,8 +28,8 @@ vec3 rgb_to_oklab_safe(vec3 raw_rgb, uint color_profile, float s_white) {
     }
 
     vec3 c_safe = max(lin, vec3(0.0));
-    float m = max(c_safe.r, max(c_safe.g, c_safe.b));
-    vec3 c_unit = (color_profile == 0u) ? c_safe : (c_safe / (m + max(s_white, 1.0)));
+    float y_luma = dot(c_safe, vec3(0.2126, 0.7152, 0.0722));
+    vec3 c_unit = (color_profile == 0u) ? c_safe : (c_safe / (1.0 + y_luma / max(s_white, 1.0)));
 
     vec3 lms = vec3(
         0.4122214708 * c_unit.r + 0.5363325363 * c_unit.g + 0.0514459929 * c_unit.b,

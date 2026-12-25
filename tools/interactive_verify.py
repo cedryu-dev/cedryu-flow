@@ -9,11 +9,11 @@ os.makedirs(OUT, exist_ok=True)
 
 SCENES = {
     "realsim_2f_1080p": (1280, 720, 1920, 1080, ["--input-f0", "tests/real_sim/f0.ppm", "--input-f1", "tests/real_sim/f1.ppm"], "tests/real_sim/gt05.ppm", "tests/real_sim/f0.ppm", "tests/real_sim/f1.ppm"),
-    "realsim_5f_1080p": (1280, 720, 1920, 1080, ["--input-seq", "tests/real_sim/m1.ppm,tests/real_sim/m2.ppm,tests/real_sim/m3.ppm,tests/real_sim/f0.ppm,tests/real_sim/f1.ppm"], "tests/real_sim/gt05.ppm", "tests/real_sim/f0.ppm", "tests/real_sim/f1.ppm"),
+    "realsim_5f_1080p": (1280, 720, 1920, 1080, ["--input-seq", "tests/real_sim/m3.ppm,tests/real_sim/m2.ppm,tests/real_sim/m1.ppm,tests/real_sim/f0.ppm,tests/real_sim/f1.ppm"], "tests/real_sim/gt05.ppm", "tests/real_sim/f0.ppm", "tests/real_sim/f1.ppm"),
     "realsim_2f_720p":  (1280, 720, 1280, 720,  ["--input-f0", "tests/real_sim/f0.ppm", "--input-f1", "tests/real_sim/f1.ppm"], "tests/real_sim/gt05_720p.ppm", "tests/real_sim/f0.ppm", "tests/real_sim/f1.ppm"),
-    "realsim_5f_720p":  (1280, 720, 1280, 720,  ["--input-seq", "tests/real_sim/m1.ppm,tests/real_sim/m2.ppm,tests/real_sim/m3.ppm,tests/real_sim/f0.ppm,tests/real_sim/f1.ppm"], "tests/real_sim/gt05_720p.ppm", "tests/real_sim/f0.ppm", "tests/real_sim/f1.ppm"),
+    "realsim_5f_720p":  (1280, 720, 1280, 720,  ["--input-seq", "tests/real_sim/m3.ppm,tests/real_sim/m2.ppm,tests/real_sim/m1.ppm,tests/real_sim/f0.ppm,tests/real_sim/f1.ppm"], "tests/real_sim/gt05_720p.ppm", "tests/real_sim/f0.ppm", "tests/real_sim/f1.ppm"),
     "stress_2f_1080p":  (1280, 720, 1920, 1080, ["--input-f0", "tests/stress/stress_f0.ppm", "--input-f1", "tests/stress/stress_f1.ppm"], "tests/stress/stress_gt05.ppm", "tests/stress/stress_f0.ppm", "tests/stress/stress_f1.ppm"),
-    "stress_5f_1080p":  (1280, 720, 1920, 1080, ["--input-seq", "tests/stress/stress_m1.ppm,tests/stress/stress_m2.ppm,tests/stress/stress_m3.ppm,tests/stress/stress_f0.ppm,tests/stress/stress_f1.ppm"], "tests/stress/stress_gt05.ppm", "tests/stress/stress_f0.ppm", "tests/stress/stress_f1.ppm"),
+    "stress_5f_1080p":  (1280, 720, 1920, 1080, ["--input-seq", "tests/stress/stress_m3.ppm,tests/stress/stress_m2.ppm,tests/stress/stress_m1.ppm,tests/stress/stress_f0.ppm,tests/stress/stress_f1.ppm"], "tests/stress/stress_gt05.ppm", "tests/stress/stress_f0.ppm", "tests/stress/stress_f1.ppm"),
 }
 
 def ppm_to_png_bytes(path):
@@ -40,7 +40,7 @@ def run_test(params):
     scene = params.get("scene", ["realsim_5f_1080p"])[0]
     gpu = params.get("gpu", ["auto"])[0]
     prof = params.get("profile", ["auto"])[0]
-    fs = params.get("flow_scale", ["0.40"])[0]
+    fs = params.get("flow_scale", ["0.50"])[0]
     sharp = params.get("sharpness", ["0.15"])[0]
     view = params.get("view", ["interp"])[0]
     sw, sh, dw, dh, inargs, gt, f0, f1 = SCENES[scene]
@@ -137,10 +137,10 @@ button:hover{background:#2563eb}
   </select>
   <label>檢視模式</label>
   <select id="view"><option value="interp">滑桿對比：GT vs 插幀成品</option><option value="report">四宮格誤差熱力圖</option><option value="debug_flow">光流向量圖 (--debug-flow)</option><option value="debug_hud">HUD 遮罩圖 (--debug-hud)</option></select>
-  <label>FlowScale <span class="val" id="fs_v">0.40</span></label>
-  <input id="fs" type="range" min="0.25" max="0.65" step="0.05" value="0.40" oninput="fs_v.textContent=this.value">
-  <label>Sharpness <span class="val" id="sh_v">0.15</span></label>
-  <input id="sh" type="range" min="0.00" max="0.60" step="0.05" value="0.15" oninput="sh_v.textContent=this.value">
+  <label>FlowScale <span class="val" id="fs_v">0.50</span></label>
+  <input id="fs" type="range" min="0.25" max="0.65" step="0.05" value="0.50" oninput="fs_v.textContent=this.value">
+  <label>Sharpness <span class="val" id="sh_v">0.30</span></label>
+  <input id="sh" type="range" min="0.00" max="0.60" step="0.05" value="0.30" oninput="sh_v.textContent=this.value">
   <button id="run" onclick="go()">執行實機驗收</button>
   <p id="msg">按下「執行實機驗收」開始…</p>
 </div>
