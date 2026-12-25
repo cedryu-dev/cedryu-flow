@@ -5,12 +5,262 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Cedryu Flow</title>
   <link rel="stylesheet" href="styles/app.css" />
+  <link rel="icon" type="image/svg+xml" href="cedryu-flow-icon.svg" />
 </head>
 <body>
-  <main class="glass-panel">
-    <h2>Cedryu Flow <small>v0.1.0</small></h2>
-    <p>Profile: <span class="metric-value">LiteFusedTinyVram (< 28 MB)</span></p>
-    <p>IPC Channel: <span class="metric-value">cedryuflow_telemetry.shm (64B Atomic SeqLock)</span></p>
-  </main>
+  <!-- Layered ambient aurora backdrop for true glass refraction -->
+  <div class="ambient" aria-hidden="true">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+    <div class="grain"></div>
+  </div>
+
+  <div class="shell">
+    <header class="glass topbar">
+      <div class="brand">
+        <div class="logo-mark" aria-hidden="true">
+          <img src="cedryu-flow-mark.svg" width="28" height="28" alt="Cedryu Flow" />
+        </div>
+        <div>
+          <div class="brand-row">
+            <h1 id="t-title">Cedryu Flow</h1>
+            <span class="ver-pill" id="version-badge">v0.1.1</span>
+          </div>
+          <div class="subline">
+            <span class="status-pill" id="status-pill">
+              <span class="status-dot" id="status-dot"></span>
+              <span id="status-badge">IDLE</span>
+            </span>
+            <span id="status-text">Waiting for Vulkan layer</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="segmented" role="tablist">
+          <button type="button" id="btn-simple" class="active">Simple</button>
+          <button type="button" id="btn-expert">Expert</button>
+        </div>
+        <div class="select-wrap">
+          <svg class="select-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>
+          </svg>
+          <select id="sel-lang" aria-label="Language">
+            <option value="auto">Auto</option>
+            <option value="en">English</option>
+            <option value="zh-TW">繁體中文</option>
+            <option value="zh-CN">简体中文</option>
+            <option value="ja">日本語</option>
+            <option value="ko">한국어</option>
+          </select>
+        </div>
+      </div>
+    </header>
+
+    <div class="bento-main">
+      <!-- LEFT: Telemetry Stage -->
+      <div class="col-stage">
+        <section class="glass hero-card" id="hero-card">
+          <div class="hero-top">
+            <span class="eyebrow" id="t-section_telemetry">Live Telemetry</span>
+            <span class="mult-chip" id="t-multiplier_tag">2× Optical Flow</span>
+          </div>
+
+          <div class="fps-stage">
+            <div class="fps-block">
+              <span class="fps-caption" id="t-fps_src_label">Source</span>
+              <span class="fps-src" id="m-src-fps">—</span>
+            </div>
+            <div class="fps-chevron" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>
+              </svg>
+            </div>
+            <div class="fps-block">
+              <span class="fps-caption" id="t-fps_out_label">Output</span>
+              <div class="fps-out-row">
+                <span class="fps-out" id="m-out-fps">—</span>
+                <span class="fps-unit">FPS</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="hero-stats">
+            <div class="stat-pill">
+              <span class="label" id="t-profile">Hardware Profile</span>
+              <strong id="m-profile">—</strong>
+            </div>
+            <div class="stat-pill">
+              <div class="row-between">
+                <span class="label" id="t-vram_mb">Private Compute VRAM</span>
+                <span class="tiny-note" id="t-vram_budget">Low-VRAM target < 64 MB</span>
+              </div>
+              <div class="vram-row">
+                <strong class="accent-text" id="m-vram">—</strong>
+                <div class="vram-track"><div class="vram-fill" id="vram-fill"></div></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Crisp HiDPI Live Sparkline (always visible, richer metrics in Expert) -->
+        <section class="glass chart-card">
+          <div class="row-between">
+            <span class="eyebrow" id="t-sparkline">Output FPS History</span>
+            <div class="chart-meta">
+              <span class="chip-soft" id="m-mode">—</span>
+              <span class="chip-soft" id="m-blit">—</span>
+              <span class="chip-soft" id="m-size">—</span>
+            </div>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="fps-chart"></canvas>
+          </div>
+        </section>
+
+        <section id="expert-section" class="hidden">
+          <div class="metrics-grid">
+            <div class="glass-sub metric-box">
+              <span class="label" id="t-pass12_ms">Pass 1+2 Latency</span>
+              <strong id="m-pass12">—</strong>
+            </div>
+            <div class="glass-sub metric-box">
+              <span class="label" id="t-vblank_ms">VBlank Synth Latency</span>
+              <strong id="m-pass3">—</strong>
+            </div>
+            <div class="glass-sub metric-box">
+              <span class="label" id="t-pace_ms">Half-Frame Pace</span>
+              <strong id="m-pace">—</strong>
+            </div>
+            <div class="glass-sub metric-box">
+              <span class="label" id="t-frames">Frames</span>
+              <strong id="m-frames">0</strong>
+            </div>
+            <div class="glass-sub metric-box">
+              <span class="label" id="t-fallbacks">Fallbacks</span>
+              <strong id="m-fallbacks" class="ok-text">0</strong>
+            </div>
+            <div class="glass-sub metric-box">
+              <span class="label" id="t-flow_scale">Optical Flow Scale</span>
+              <strong id="m-scale">—</strong>
+            </div>
+          </div>
+
+          <div class="glass paths-card">
+            <div class="path-row"><span class="path-k">SHM</span><code id="p-shm">—</code></div>
+            <div class="path-row"><span class="path-k">SOCK</span><code id="p-sock">—</code></div>
+            <div class="path-row"><span class="path-k">CONF</span><code id="p-cfg">—</code></div>
+          </div>
+        </section>
+      </div>
+
+      <!-- RIGHT: Frosted Controls Rail -->
+      <form id="cfg-form" class="glass controls-card">
+        <div class="row-between">
+          <span class="eyebrow" id="t-section_launch">Launch & Pipeline</span>
+        </div>
+
+        <label class="toggle-row primary-toggle" for="in-active">
+          <div>
+            <div class="toggle-title" id="t-enable_fg">Enable Frame Generation</div>
+            <div class="toggle-sub">VK_LAYER_CEDRYU_flow</div>
+          </div>
+          <span class="ios-switch">
+            <input type="checkbox" id="in-active" checked />
+            <span class="slider"></span>
+          </span>
+        </label>
+
+        <div class="slider-box">
+          <div class="row-between">
+            <label for="in-scale" id="t-flow_scale">Optical Flow Scale</label>
+            <span class="val-chip" id="lbl-scale">0.50</span>
+          </div>
+          <input type="range" id="in-scale" class="glass-range" min="0.25" max="1.00" step="0.05" value="0.50" />
+          <div class="ticks"><span>0.25</span><span>0.50</span><span>0.75</span><span>1.00</span></div>
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="in-gpu" id="t-gpu_lock">GPU Lock</label>
+            <select id="in-gpu">
+              <option value="auto">auto</option>
+              <option value="nvidia">nvidia</option>
+              <option value="amd">amd</option>
+              <option value="intel">intel</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="in-fps" id="t-target_fps">Target FPS</label>
+            <input type="number" id="in-fps" min="15" max="480" placeholder="60" />
+          </div>
+          <div class="field">
+            <label for="in-res" id="t-res_internal">Internal Res (WxH)</label>
+            <input type="text" id="in-res" placeholder="1280x720" />
+          </div>
+          <div class="field">
+            <label for="in-out" id="t-res_output">Output Res (WxH)</label>
+            <input type="text" id="in-out" placeholder="1920x1080" />
+          </div>
+        </div>
+
+        <div id="expert-controls" class="hidden expert-ctrl">
+          <div class="slider-box">
+            <div class="row-between">
+              <label for="in-sharp" id="t-sharpness">Post-RCAS Sharpness</label>
+              <span class="val-chip" id="lbl-sharp">0.35</span>
+            </div>
+            <input type="range" id="in-sharp" class="glass-range" min="0.00" max="1.00" step="0.05" value="0.35" />
+          </div>
+          <div class="toggle-grid">
+            <label class="toggle-row compact-toggle" for="in-pace-all">
+              <span id="t-pace_all">Force Pacing in FIFO</span>
+              <span class="ios-switch sm"><input type="checkbox" id="in-pace-all" /><span class="slider"></span></span>
+            </label>
+            <label class="toggle-row compact-toggle" for="in-no-pacer">
+              <span id="t-no_pacer">Disable Software Pacer</span>
+              <span class="ios-switch sm"><input type="checkbox" id="in-no-pacer" /><span class="slider"></span></span>
+            </label>
+            <label class="toggle-row compact-toggle" for="in-barrier-v1">
+              <span id="t-barrier_v1">Force Barrier v1 (VK 1.0)</span>
+              <span class="ios-switch sm"><input type="checkbox" id="in-barrier-v1" /><span class="slider"></span></span>
+            </label>
+            <label class="toggle-row compact-toggle" for="in-debug">
+              <span id="t-debug_layer">Debug Logs</span>
+              <span class="ios-switch sm"><input type="checkbox" id="in-debug" /><span class="slider"></span></span>
+            </label>
+          </div>
+        </div>
+
+        <p class="hint" id="t-save_note">Settings are persisted to ~/.config/cedryu-flow/config.env and apply on next launch via cedryu-run.</p>
+        <div class="actions">
+          <button type="submit" class="btn-primary" id="btn-save">Save for Next Launch</button>
+          <span class="toast" id="save-toast"></span>
+        </div>
+      </form>
+    </div>
+
+    <!-- Bottom Steam Launch Snippet -->
+    <section class="glass cmd-card">
+      <div class="cmd-left">
+        <span class="eyebrow" id="t-steam_cmd">Steam Launch Options</span>
+        <code class="cmd-box" id="steam-snippet">cedryu-run -- %command%</code>
+      </div>
+      <button type="button" class="btn-glass" id="btn-copy">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+        </svg>
+        <span id="btn-copy-lbl">Copy</span>
+      </button>
+    </section>
+
+    <footer class="planned">
+      <strong id="t-planned_title">Planned / Not yet wired in standalone layer</strong>
+      <span> — </span>
+      <span id="t-planned_desc">3x/4x multiplier, live hotkeys (Super+F11), embedded Anti-Lag Dam, and in-game ASCII OSD are reserved for future builds.</span>
+    </footer>
+  </div>
+  <script src="app.js"></script>
 </body>
 </html>
