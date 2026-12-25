@@ -13,12 +13,14 @@ OUT="${CEDRYU_OUT:-}"
 FPS="${CEDRYU_FPS:-}"
 PREFER_GPU="${CEDRYU_GPU:-auto}"
 FLOW_SCALE="${CEDRYU_FLOW_SCALE:-}"
+SHARPNESS="${CEDRYU_SHARPNESS:-}"
+BYPASS="${CEDRYU_BYPASS:-0}"
 USE_GAMESCOPE=1
-DEBUG=0
-PACE_ALL=0
-NO_PACER=0
-BARRIER_V1=0
-FLAGS=""
+DEBUG="${CEDRYU_DEBUG_LAYER:-0}"
+PACE_ALL="${CEDRYU_PACE_ALL:-0}"
+NO_PACER="${CEDRYU_NO_PACER:-0}"
+BARRIER_V1="${CEDRYU_FORCE_BARRIER_V1:-0}"
+FLAGS="${CEDRYU_FLAGS:-}"
 
 usage() {
   cat <<EOF
@@ -36,6 +38,7 @@ Options:
       --barrier-v1    Force Vulkan 1.0 vkCmdPipelineBarrier fallback
       --no-gamescope  Bypass gamescope and inject layer directly
       --debug         Enable layer debug logs (CEDRYU_DEBUG_LAYER=1)
+      --panel         Launch desktop control panel (cedryud --open)
   -v, --version       Show version
   -h, --help          Show this help message
 
@@ -61,6 +64,19 @@ while [[ $# -gt 0 ]]; do
     --barrier-v1) BARRIER_V1=1; shift ;;
     --no-gamescope) USE_GAMESCOPE=0; shift ;;
     --debug) DEBUG=1; shift ;;
+    --panel)
+      _SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+      if [[ -x "${_SELF_DIR}/cedryud" ]]; then
+        exec "${_SELF_DIR}/cedryud" --app
+      elif command -v cedryud >/dev/null 2>&1; then
+        exec cedryud --app
+      elif [[ -x "${HOME}/.local/bin/cedryud" ]]; then
+        exec "${HOME}/.local/bin/cedryud" --app
+      else
+        echo "[cedryu-run] cedryud not found. Run ./install.sh first." >&2
+        exit 1
+      fi
+      ;;
     -v|--version) echo "cedryu-run ${VERSION}"; exit 0 ;;
     -h|--help) usage; exit 0 ;;
     --) shift; GAME_CMD=("$@"); break ;;
@@ -100,6 +116,8 @@ if [[ "$NO_PACER" -eq 1 ]]; then GAME_ENV+=(CEDRYU_NO_PACER=1); fi
 if [[ "$BARRIER_V1" -eq 1 ]]; then GAME_ENV+=(CEDRYU_FORCE_BARRIER_V1=1); fi
 if [[ -n "$FLAGS" ]]; then GAME_ENV+=(CEDRYU_FLAGS="$FLAGS"); fi
 if [[ -n "$FLOW_SCALE" ]]; then GAME_ENV+=(CEDRYU_FLOW_SCALE="$FLOW_SCALE"); fi
+if [[ -n "$SHARPNESS" ]]; then GAME_ENV+=(CEDRYU_SHARPNESS="$SHARPNESS"); fi
+if [[ "$BYPASS" -eq 1 ]]; then GAME_ENV+=(CEDRYU_BYPASS=1); fi
 
 if [[ -n "$GPU_ID" ]]; then
   GAME_ENV+=(MESA_VK_DEVICE_SELECT="${GPU_ID}!")

@@ -1,3 +1,9 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/cedryu-flow-lockup-dark.outlined.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/cedryu-flow-lockup-light.outlined.svg" />
+  <img src="assets/cedryu-flow-lockup-light.outlined.svg" width="320" alt="Cedryu Flow" />
+</picture>
+
 # Cedryu Flow
 
 **Open-source (`Apache-2.0`), zero-proprietary-DLL, low-VRAM Vulkan compute frame generation layer (`gamescope`-ready).**

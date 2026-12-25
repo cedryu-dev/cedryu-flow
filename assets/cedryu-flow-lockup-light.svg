@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 160" width="660" height="160" role="img" aria-label="Cedryu Flow">
+  <title>Cedryu Flow</title>
+  <defs>
+    <linearGradient id="cfl-l-c-grad" x1="58" y1="54" x2="178" y2="202" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+    <linearGradient id="cfl-l-mid-grad" x1="100" y1="104" x2="152" y2="152" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0EA5E9" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0.78"/>
+    </linearGradient>
+    <linearGradient id="cfl-l-lead-grad" x1="142" y1="100" x2="202" y2="156" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="48%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+    <linearGradient id="cfl-l-spec-grad" x1="66" y1="70" x2="154" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="48%" stop-color="#FFFFFF" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(-10.07 -11.18) scale(0.71233)">
+    <path d="M 170.07 67.48 A 73.00 73.00 0 1 0 170.07 188.52 A 13.00 13.00 0 0 0 155.53 166.96 A 47.00 47.00 0 1 1 155.53 89.04 A 13.00 13.00 0 0 0 170.07 67.48 Z" fill="url(#cfl-l-c-grad)"/>
+    <path d="M 69.17 103.73 A 64.80 64.80 0 0 1 153.52 67.92" fill="none" stroke="url(#cfl-l-spec-grad)" stroke-width="3.2" stroke-linecap="round"/>
+    <path d="M 115.79 112.88 A 4.01 4.01 0 0 1 118.59 106.00 L 127.46 106.00 A 4.40 4.40 0 0 1 130.53 107.25 L 148.53 124.85 A 4.40 4.40 0 0 1 148.53 131.15 L 130.53 148.75 A 4.40 4.40 0 0 1 127.46 150.00 L 118.59 150.00 A 4.01 4.01 0 0 1 115.79 143.12 L 129.64 129.57 A 2.20 2.20 0 0 0 129.64 126.43 Z" fill="url(#cfl-l-mid-grad)"/>
+    <path d="M 158.96 110.06 A 4.41 4.41 0 0 1 162.05 102.50 L 171.71 102.50 A 5.00 5.00 0 0 1 175.21 103.93 L 196.11 124.43 A 5.00 5.00 0 0 1 196.11 131.57 L 175.21 152.07 A 5.00 5.00 0 0 1 171.71 153.50 L 162.05 153.50 A 4.41 4.41 0 0 1 158.96 145.94 L 175.43 129.78 A 2.50 2.50 0 0 0 175.43 126.22 Z" fill="url(#cfl-l-lead-grad)"/>
+  </g>
+  <text x="162" y="108" font-family="'TASA Orbiter', 'Noto Sans', system-ui, -apple-system, sans-serif" font-size="78" font-weight="700" letter-spacing="-1.8" fill="#0F172A" xml:space="preserve">Cedryu <tspan font-weight="500" letter-spacing="-1.2" fill="#0284C7">Flow</tspan></text>
+</svg>

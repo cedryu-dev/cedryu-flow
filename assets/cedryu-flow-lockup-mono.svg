@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 160" width="660" height="160" fill="currentColor" role="img" aria-label="Cedryu Flow">
+  <title>Cedryu Flow</title>
+  <g transform="translate(-10.07 -11.18) scale(0.71233)">
+    <path d="M 170.07 67.48 A 73.00 73.00 0 1 0 170.07 188.52 A 13.00 13.00 0 0 0 155.53 166.96 A 47.00 47.00 0 1 1 155.53 89.04 A 13.00 13.00 0 0 0 170.07 67.48 Z"/>
+    <path d="M 115.79 112.88 A 4.01 4.01 0 0 1 118.59 106.00 L 127.46 106.00 A 4.40 4.40 0 0 1 130.53 107.25 L 148.53 124.85 A 4.40 4.40 0 0 1 148.53 131.15 L 130.53 148.75 A 4.40 4.40 0 0 1 127.46 150.00 L 118.59 150.00 A 4.01 4.01 0 0 1 115.79 143.12 L 129.64 129.57 A 2.20 2.20 0 0 0 129.64 126.43 Z"/>
+    <path d="M 158.96 110.06 A 4.41 4.41 0 0 1 162.05 102.50 L 171.71 102.50 A 5.00 5.00 0 0 1 175.21 103.93 L 196.11 124.43 A 5.00 5.00 0 0 1 196.11 131.57 L 175.21 152.07 A 5.00 5.00 0 0 1 171.71 153.50 L 162.05 153.50 A 4.41 4.41 0 0 1 158.96 145.94 L 175.43 129.78 A 2.50 2.50 0 0 0 175.43 126.22 Z"/>
+  </g>
+  <text x="162" y="108" font-family="'TASA Orbiter', 'Noto Sans', system-ui, -apple-system, sans-serif" font-size="78" font-weight="700" letter-spacing="-1.8" xml:space="preserve">Cedryu <tspan font-weight="500" letter-spacing="-1.2">Flow</tspan></text>
+</svg>

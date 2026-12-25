@@ -29,6 +29,8 @@ STAGING_LAYER_DIR="${DESTDIR}${RUNTIME_LAYER_DIR}"
 if [[ -f "${SCRIPT_DIR}/libcedryu_layer.so" ]]; then
   LIB_SRC="${SCRIPT_DIR}/libcedryu_layer.so"
   BENCH_SRC="${SCRIPT_DIR}/cedryu-bench"
+  DAEMON_SRC="${SCRIPT_DIR}/cedryud"
+  UI_SRC="${SCRIPT_DIR}/ui-assets"
   RUN_SRC="${SCRIPT_DIR}/cedryu-run"
 else
   if [[ "$SKIP_BUILD" -eq 0 ]]; then
@@ -36,6 +38,8 @@ else
   fi
   LIB_SRC="${SCRIPT_DIR}/target/release/libcedryu_layer.so"
   BENCH_SRC="${SCRIPT_DIR}/target/release/cedryu-bench"
+  DAEMON_SRC="${SCRIPT_DIR}/target/release/cedryud"
+  UI_SRC="${SCRIPT_DIR}/crates/cedryu-ui"
   RUN_SRC="${SCRIPT_DIR}/tools/cedryu-run"
 fi
 
@@ -46,6 +50,40 @@ install -Dm755 "$LIB_SRC" "${STAGING_PREFIX}/lib/cedryu-flow/libcedryu_layer.so"
 install -Dm755 "$RUN_SRC" "${STAGING_PREFIX}/bin/cedryu-run"
 if [[ -f "$BENCH_SRC" ]]; then
   install -Dm755 "$BENCH_SRC" "${STAGING_PREFIX}/bin/cedryu-bench"
+fi
+if [[ -f "$DAEMON_SRC" ]]; then
+  install -Dm755 "$DAEMON_SRC" "${STAGING_PREFIX}/bin/cedryud"
+fi
+if [[ -d "$UI_SRC/ui" && -d "$UI_SRC/locales" ]]; then
+  mkdir -p "${STAGING_PREFIX}/share/cedryu-flow/ui"
+  cp -r "$UI_SRC/ui" "$UI_SRC/locales" "${STAGING_PREFIX}/share/cedryu-flow/ui/"
+fi
+
+ICON_SVG_SRC="${SCRIPT_DIR}/assets/cedryu-flow-icon.svg"
+ICON_PNG_DIR="${SCRIPT_DIR}/assets/icons"
+if [[ -f "$ICON_SVG_SRC" ]]; then
+  install -Dm644 "$ICON_SVG_SRC" "${STAGING_PREFIX}/share/icons/hicolor/scalable/apps/cedryu-flow.svg"
+fi
+for s in 16 32 64 128 256 512; do
+  if [[ -f "${ICON_PNG_DIR}/cedryu-flow-${s}.png" ]]; then
+    install -Dm644 "${ICON_PNG_DIR}/cedryu-flow-${s}.png" \
+      "${STAGING_PREFIX}/share/icons/hicolor/${s}x${s}/apps/cedryu-flow.png"
+  fi
+done
+
+if [[ -f "$DAEMON_SRC" ]]; then
+  mkdir -p "${STAGING_PREFIX}/share/applications"
+  cat <<DESKTOP> "${STAGING_PREFIX}/share/applications/cedryu-flow.desktop"
+[Desktop Entry]
+Type=Application
+Name=Cedryu Flow
+Comment=Low-VRAM Vulkan frame-generation control panel
+Exec="${RUNTIME_PREFIX}/bin/cedryud" --app
+Icon=cedryu-flow
+Terminal=false
+Categories=Utility;Graphics;
+DESKTOP
+  chmod 644 "${STAGING_PREFIX}/share/applications/cedryu-flow.desktop"
 fi
 
 mkdir -p "$STAGING_LAYER_DIR"
@@ -88,4 +126,11 @@ done
 
 echo "[OK] Installed Cedryu Flow to ${STAGING_PREFIX}"
 echo "     Layer manifest: ${STAGING_LAYER_DIR}/VkLayer_cedryu_flow.json"
+if [[ -z "$DESTDIR" ]]; then
+  command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "${STAGING_PREFIX}/share/icons/hicolor" >/dev/null 2>&1 || true
+  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${STAGING_PREFIX}/share/applications" >/dev/null 2>&1 || true
+fi
 echo "     Library path  : ${RUNTIME_PREFIX}/lib/cedryu-flow/libcedryu_layer.so"
+if [[ -f "${STAGING_PREFIX}/share/applications/cedryu-flow.desktop" ]]; then
+  echo "     Desktop entry : ${STAGING_PREFIX}/share/applications/cedryu-flow.desktop"
+fi

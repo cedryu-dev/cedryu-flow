@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Cedryu Flow Icon">
+  <title>Cedryu Flow</title>
+  <defs>
+    <clipPath id="cf-squircle"><rect x="8" y="8" width="240" height="240" rx="56" ry="56"/></clipPath>
+    <linearGradient id="cf-bg" x1="16" y1="8" x2="240" y2="248" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0E172A"/>
+      <stop offset="52%" stop-color="#070C17"/>
+      <stop offset="100%" stop-color="#05080F"/>
+    </linearGradient>
+    <radialGradient id="cf-aurora-sky" cx="24%" cy="18%" r="62%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#0284C7" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#0284C7" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="cf-aurora-indigo" cx="82%" cy="84%" r="60%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.38"/>
+      <stop offset="55%" stop-color="#4338CA" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#4338CA" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="cf-center-glow" cx="56%" cy="50%" r="42%">
+      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cf-rim" x1="16" y1="8" x2="240" y2="248" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E0F2FE" stop-opacity="0.40"/>
+      <stop offset="35%" stop-color="#7DD3FC" stop-opacity="0.16"/>
+      <stop offset="70%" stop-color="#818CF8" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="cf-glass-sheen" x1="128" y1="8" x2="128" y2="126" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.085"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="cf-c-grad" x1="58" y1="54" x2="178" y2="202" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#BAE6FD"/>
+      <stop offset="44%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+    <linearGradient id="cf-mid-grad" x1="100" y1="104" x2="152" y2="152" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.56"/>
+    </linearGradient>
+    <linearGradient id="cf-lead-grad" x1="142" y1="100" x2="202" y2="156" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="50%" stop-color="#BAE6FD"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="cf-spec-grad" x1="66" y1="70" x2="154" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="48%" stop-color="#FFFFFF" stop-opacity="0.54"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="cf-glow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="5.5" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <g clip-path="url(#cf-squircle)">
+    <rect x="8" y="8" width="240" height="240" fill="url(#cf-bg)"/>
+    <rect x="8" y="8" width="240" height="240" fill="url(#cf-aurora-sky)"/>
+    <rect x="8" y="8" width="240" height="240" fill="url(#cf-aurora-indigo)"/>
+    <rect x="8" y="8" width="240" height="240" fill="url(#cf-center-glow)"/>
+    <path d="M 52.93 80.31 A 90.00 90.00 0 0 1 162.96 44.55" fill="none" stroke="#BAE6FD" stroke-width="1.25" stroke-linecap="round" opacity="0.14"/>
+    <path d="M 162.96 211.45 A 90.00 90.00 0 0 1 52.93 175.69" fill="none" stroke="#818CF8" stroke-width="1.25" stroke-linecap="round" opacity="0.16"/>
+    <ellipse cx="128" cy="24" rx="135" ry="70" fill="url(#cf-glass-sheen)"/>
+  </g>
+  <rect x="9" y="9" width="238" height="238" rx="55" ry="55" fill="none" stroke="url(#cf-rim)" stroke-width="1.8"/>
+  <g opacity="0.34" filter="url(#cf-glow)">
+    <path d="M 170.07 67.48 A 73.00 73.00 0 1 0 170.07 188.52 A 13.00 13.00 0 0 0 155.53 166.96 A 47.00 47.00 0 1 1 155.53 89.04 A 13.00 13.00 0 0 0 170.07 67.48 Z" fill="#38BDF8"/>
+    <path d="M 158.96 110.06 A 4.41 4.41 0 0 1 162.05 102.50 L 171.71 102.50 A 5.00 5.00 0 0 1 175.21 103.93 L 196.11 124.43 A 5.00 5.00 0 0 1 196.11 131.57 L 175.21 152.07 A 5.00 5.00 0 0 1 171.71 153.50 L 162.05 153.50 A 4.41 4.41 0 0 1 158.96 145.94 L 175.43 129.78 A 2.50 2.50 0 0 0 175.43 126.22 Z" fill="#7DD3FC"/>
+  </g>
+  <g>
+    <path d="M 170.07 67.48 A 73.00 73.00 0 1 0 170.07 188.52 A 13.00 13.00 0 0 0 155.53 166.96 A 47.00 47.00 0 1 1 155.53 89.04 A 13.00 13.00 0 0 0 170.07 67.48 Z" fill="url(#cf-c-grad)"/>
+    <path d="M 69.17 103.73 A 64.80 64.80 0 0 1 153.52 67.92" fill="none" stroke="url(#cf-spec-grad)" stroke-width="3.2" stroke-linecap="round"/>
+    <path d="M 106.80 178.43 A 55.20 55.20 0 0 1 74.59 135.68" fill="none" stroke="#A5B4FC" stroke-width="2.0" stroke-linecap="round" opacity="0.28"/>
+    <path d="M 115.79 112.88 A 4.01 4.01 0 0 1 118.59 106.00 L 127.46 106.00 A 4.40 4.40 0 0 1 130.53 107.25 L 148.53 124.85 A 4.40 4.40 0 0 1 148.53 131.15 L 130.53 148.75 A 4.40 4.40 0 0 1 127.46 150.00 L 118.59 150.00 A 4.01 4.01 0 0 1 115.79 143.12 L 129.64 129.57 A 2.20 2.20 0 0 0 129.64 126.43 Z" fill="url(#cf-mid-grad)"/>
+    <path d="M 158.96 110.06 A 4.41 4.41 0 0 1 162.05 102.50 L 171.71 102.50 A 5.00 5.00 0 0 1 175.21 103.93 L 196.11 124.43 A 5.00 5.00 0 0 1 196.11 131.57 L 175.21 152.07 A 5.00 5.00 0 0 1 171.71 153.50 L 162.05 153.50 A 4.41 4.41 0 0 1 158.96 145.94 L 175.43 129.78 A 2.50 2.50 0 0 0 175.43 126.22 Z" fill="url(#cf-lead-grad)"/>
+  </g>
+</svg>
