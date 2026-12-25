@@ -127,6 +127,26 @@ pub unsafe extern "C" fn cedryu_destroy(ctx: *mut CedryuContext) {
         drop(Box::from_raw(ctx));
     }
 }
+
+/// # Safety
+/// `ctx` must be null or a valid pointer previously returned by `cedryu_create*`.
+#[no_mangle]
+pub unsafe extern "C" fn cedryu_vram_kb(ctx: *const CedryuContext) -> u32 {
+    if ctx.is_null() {
+        return 0;
+    }
+    ((*ctx).engine.vram_usage_bytes() / 1024).min(u64::from(u32::MAX)) as u32
+}
+
+/// # Safety
+/// `ctx` must be null or a valid pointer previously returned by `cedryu_create*`.
+#[no_mangle]
+pub unsafe extern "C" fn cedryu_flow_scale_x100(ctx: *const CedryuContext) -> u32 {
+    if ctx.is_null() {
+        return 0;
+    }
+    ((*ctx).engine.caps.flow_scale * 100.0).round().clamp(0.0, 65535.0) as u32
+}
 pub mod hardware_probe;
 pub mod rings;
 pub mod neural;

@@ -2,13 +2,29 @@
 use core::cell::UnsafeCell;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{compiler_fence, AtomicU32, Ordering};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-pub const TELEMETRY_FLAG_ACTIVE: u16   = 1 << 0;
-pub const TELEMETRY_FLAG_VRR: u16      = 1 << 1;
-pub const TELEMETRY_FLAG_ANTILAG: u16  = 1 << 2;
-pub const TELEMETRY_FLAG_ECO: u16      = 1 << 3;
-pub const TELEMETRY_FLAG_OSD: u16      = 1 << 4;
+pub const TELEMETRY_FLAG_ACTIVE: u16 = 1 << 0;
+pub const TELEMETRY_FLAG_VRR: u16 = 1 << 1;
+pub const TELEMETRY_FLAG_ANTILAG: u16 = 1 << 2;
+pub const TELEMETRY_FLAG_ECO: u16 = 1 << 3;
+pub const TELEMETRY_FLAG_OSD: u16 = 1 << 4;
+
+pub const EXT_FLAG_BLIT: u8 = 1 << 0;
+pub const EXT_FLAG_HAS_EXT: u8 = 1 << 1;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExtTelemetry {
+    pub frames: u32,
+    pub fallbacks: u32,
+    pub pace_delay_us: u32,
+    pub width: u16,
+    pub height: u16,
+    pub present_mode: u8,
+    pub blit: bool,
+    pub flow_scale_x100: u16,
+    pub heartbeat_sec: u32,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
@@ -41,6 +57,48 @@ impl Default for TelemetrySnapshot {
             locale_bcp47: *b"en\0\0\0\0\0\0",
             reserved: [0u8; 24],
         }
+    }
+}
+
+impl TelemetrySnapshot {
+    pub fn set_ext(&mut self, ext: ExtTelemetry) {
+        self.reserved[0..4].copy_from_slice(&ext.frames.to_le_bytes());
+        self.reserved[4..8].copy_from_slice(&ext.fallbacks.to_le_bytes());
+        self.reserved[8..12].copy_from_slice(&ext.pace_delay_us.to_le_bytes());
+        self.reserved[12..14].copy_from_slice(&ext.width.to_le_bytes());
+        self.reserved[14..16].copy_from_slice(&ext.height.to_le_bytes());
+        self.reserved[16] = ext.present_mode;
+        self.reserved[17] = EXT_FLAG_HAS_EXT | if ext.blit { EXT_FLAG_BLIT } else { 0 };
+        self.reserved[18..20].copy_from_slice(&ext.flow_scale_x100.to_le_bytes());
+        self.reserved[20..24].copy_from_slice(&ext.heartbeat_sec.to_le_bytes());
+    }
+
+    pub fn ext(&self) -> ExtTelemetry {
+        let r = &self.reserved;
+        ExtTelemetry {
+            frames: u32::from_le_bytes([r[0], r[1], r[2], r[3]]),
+            fallbacks: u32::from_le_bytes([r[4], r[5], r[6], r[7]]),
+            pace_delay_us: u32::from_le_bytes([r[8], r[9], r[10], r[11]]),
+            width: u16::from_le_bytes([r[12], r[13]]),
+            height: u16::from_le_bytes([r[14], r[15]]),
+            present_mode: r[16],
+            blit: (r[17] & EXT_FLAG_BLIT) != 0,
+            flow_scale_x100: u16::from_le_bytes([r[18], r[19]]),
+            heartbeat_sec: u32::from_le_bytes([r[20], r[21], r[22], r[23]]),
+        }
+    }
+
+    pub fn has_ext(&self) -> bool {
+        (self.reserved[17] & EXT_FLAG_HAS_EXT) != 0
+    }
+
+    pub fn locale_str(&self) -> &str {
+        let end = self
+            .locale_bcp47
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(self.locale_bcp47.len());
+        core::str::from_utf8(&self.locale_bcp47[..end]).unwrap_or("en")
     }
 }
 
@@ -125,4 +183,160 @@ pub fn runtime_socket_path() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"));
     base.join("cedryuflow.sock")
+}
+
+#[cfg(unix)]
+pub struct TelemetryMmap {
+    ptr: *mut SharedTelemetryBuffer,
+}
+
+#[cfg(unix)]
+unsafe impl Send for TelemetryMmap {}
+#[cfg(unix)]
+unsafe impl Sync for TelemetryMmap {}
+
+#[cfg(unix)]
+impl TelemetryMmap {
+    pub fn open_rw() -> std::io::Result<Self> {
+        Self::open_rw_at(&runtime_telemetry_path())
+    }
+
+    pub fn open_ro() -> std::io::Result<Self> {
+        Self::open_ro_at(&runtime_telemetry_path())
+    }
+
+    pub fn open_rw_at(path: &Path) -> std::io::Result<Self> {
+        use std::fs::OpenOptions;
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
+
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)?;
+        let need = core::mem::size_of::<SharedTelemetryBuffer>();
+        if file.metadata()?.len() < need as u64 {
+            file.set_len(need as u64)?;
+        }
+        let mapped = unsafe {
+            libc::mmap(
+                core::ptr::null_mut(),
+                need,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if mapped == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self {
+            ptr: mapped.cast::<SharedTelemetryBuffer>(),
+        })
+    }
+
+    pub fn open_ro_at(path: &Path) -> std::io::Result<Self> {
+        use std::fs::OpenOptions;
+        use std::os::unix::io::AsRawFd;
+
+        let file = OpenOptions::new().read(true).open(path)?;
+        let need = core::mem::size_of::<SharedTelemetryBuffer>();
+        if file.metadata()?.len() < need as u64 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "telemetry shm smaller than 64 bytes",
+            ));
+        }
+        let mapped = unsafe {
+            libc::mmap(
+                core::ptr::null_mut(),
+                need,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if mapped == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self {
+            ptr: mapped.cast::<SharedTelemetryBuffer>(),
+        })
+    }
+
+    pub fn publish(&self, snap: &TelemetrySnapshot) {
+        unsafe {
+            (*self.ptr).publish(snap);
+        }
+    }
+
+    pub fn read_consistent(&self, max_spins: usize) -> Option<TelemetrySnapshot> {
+        unsafe { (*self.ptr).read_consistent(max_spins) }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for TelemetryMmap {
+    fn drop(&mut self) {
+        unsafe {
+            libc::munmap(
+                self.ptr.cast::<libc::c_void>(),
+                core::mem::size_of::<SharedTelemetryBuffer>(),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ext_telemetry_roundtrip_inside_reserved() {
+        let mut snap = TelemetrySnapshot::default();
+        let ext = ExtTelemetry {
+            frames: 480,
+            fallbacks: 0,
+            pace_delay_us: 3420,
+            width: 1280,
+            height: 720,
+            present_mode: 2,
+            blit: false,
+            flow_scale_x100: 50,
+            heartbeat_sec: 1_766_680_000,
+        };
+        snap.set_ext(ext);
+        assert!(snap.has_ext());
+        assert_eq!(snap.ext(), ext);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mmap_cross_handle_seqlock_roundtrip() {
+        let path = std::env::temp_dir().join(format!("cedryu_shm_test_{}.shm", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let writer = TelemetryMmap::open_rw_at(&path).expect("open rw shm");
+        let reader = TelemetryMmap::open_ro_at(&path).expect("open ro shm");
+        let snap = TelemetrySnapshot {
+            profile_id: 2,
+            multiplier: 2,
+            src_fps_x10: 300,
+            out_fps_x10: 600,
+            vram_kb: 18616,
+            ..TelemetrySnapshot::default()
+        };
+        writer.publish(&snap);
+        assert_eq!(reader.read_consistent(8), Some(snap));
+        drop(reader);
+        drop(writer);
+        let _ = std::fs::remove_file(&path);
+    }
 }

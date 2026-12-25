@@ -11,7 +11,7 @@ use ash::vk::{self, Handle};
 use cedryu_pacer::{PacerMode, TriModePacer};
 use cedryuflow::{
     cedryu_create_with_loader, cedryu_destroy, cedryu_dispatch, CedryuContext, CedryuDispatchInfo,
-    CedryuHostInfo, CEDRYU_ABI_VERSION,
+    cedryu_active_profile, cedryu_flow_scale_x100, cedryu_vram_kb, CedryuHostInfo, CEDRYU_ABI_VERSION,
 };
 
 const LAYER_NAME: &str = "VK_LAYER_CEDRYU_flow";
@@ -166,6 +166,8 @@ struct SwapchainData {
     pacer: TriModePacer,
     last_present_tp: Option<std::time::Instant>,
     last_pace_us: u64,
+    tel_last_tp: std::time::Instant,
+    tel_last_frames: u64,
 }
 unsafe impl Send for SwapchainData {}
 
@@ -1058,6 +1060,8 @@ pub unsafe extern "system" fn cedryu_CreateSwapchainKHR(
             pacer: TriModePacer::new(PacerMode::VrrDualSpeed, 60.0, 28),
             last_present_tp: None,
             last_pace_us: 0,
+            tel_last_tp: std::time::Instant::now(),
+            tel_last_frames: 0,
         },
     );
     vk::Result::SUCCESS
@@ -1455,6 +1459,7 @@ pub unsafe extern "system" fn cedryu_QueuePresentKHR(
             eprintln!("[cedryu-layer] queue_submit err: {:?}", sub_res);
         }
     }
+    publish_layer_telemetry(&mut sc, pace_delay_us);
     put_back(sc);
 
     if sub_res.is_err() {
@@ -1597,4 +1602,71 @@ pub unsafe extern "system" fn cedryu_NegotiateLoaderLayerInterfaceVersion(
     v.pfn_get_device_proc_addr = cedryu_GetDeviceProcAddr;
     v.pfn_get_physical_device_proc_addr = Some(cedryu_GetPhysicalDeviceProcAddr);
     vk::Result::SUCCESS
+}
+
+fn layer_telemetry_shm() -> Option<&'static cedryu_ipc::TelemetryMmap> {
+    static SHM: std::sync::OnceLock<Option<cedryu_ipc::TelemetryMmap>> =
+        std::sync::OnceLock::new();
+    SHM.get_or_init(|| cedryu_ipc::TelemetryMmap::open_rw().ok())
+        .as_ref()
+}
+
+fn present_mode_to_u8(mode: vk::PresentModeKHR) -> u8 {
+    match mode {
+        vk::PresentModeKHR::IMMEDIATE => 0,
+        vk::PresentModeKHR::MAILBOX => 1,
+        vk::PresentModeKHR::FIFO => 2,
+        vk::PresentModeKHR::FIFO_RELAXED => 3,
+        _ => 255,
+    }
+}
+
+fn publish_layer_telemetry(sc: &mut SwapchainData, pace_delay_us: u64) {
+    let dt = sc.tel_last_tp.elapsed().as_secs_f64();
+    let first = sc.tel_last_frames == 0 && sc.present_ok == 1;
+    if !first && dt < 0.25 {
+        return;
+    }
+    let Some(shm) = layer_telemetry_shm() else {
+        return;
+    };
+    let delta = sc.present_ok.saturating_sub(sc.tel_last_frames);
+    let real_fps = if delta == 0 || dt < 0.001 || (first && dt < 0.05) {
+        0.0
+    } else {
+        delta as f64 / dt
+    };
+    sc.tel_last_tp = std::time::Instant::now();
+    sc.tel_last_frames = sc.present_ok;
+
+    let profile_id = unsafe { cedryu_active_profile(sc.cedryu_ctx) } as u8;
+    let vram_kb = unsafe { cedryu_vram_kb(sc.cedryu_ctx) };
+    let flow_scale_x100 =
+        unsafe { cedryu_flow_scale_x100(sc.cedryu_ctx) }.min(u16::MAX as u32) as u16;
+    let heartbeat_sec = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or(0);
+
+    let mut snap = cedryu_ipc::TelemetrySnapshot {
+        profile_id,
+        multiplier: 2,
+        flags: cedryu_ipc::TELEMETRY_FLAG_ACTIVE,
+        src_fps_x10: (real_fps * 10.0).round().clamp(0.0, u32::MAX as f64) as u32,
+        out_fps_x10: (real_fps * 20.0).round().clamp(0.0, u32::MAX as f64) as u32,
+        vram_kb,
+        ..cedryu_ipc::TelemetrySnapshot::default()
+    };
+    snap.set_ext(cedryu_ipc::ExtTelemetry {
+        frames: sc.present_ok.min(u32::MAX as u64) as u32,
+        fallbacks: sc.present_fallback.min(u32::MAX as u64) as u32,
+        pace_delay_us: pace_delay_us.min(u32::MAX as u64) as u32,
+        width: sc.extent.width.min(u16::MAX as u32) as u16,
+        height: sc.extent.height.min(u16::MAX as u32) as u16,
+        present_mode: present_mode_to_u8(sc.present_mode),
+        blit: sc.use_blit,
+        flow_scale_x100,
+        heartbeat_sec,
+    });
+    shm.publish(&snap);
 }

@@ -17,4 +17,5 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 ash = "0.38"
 cedryu-core = { path = "../cedryu-core" }
+cedryu-ipc = { path = "../cedryu-ipc" }
 cedryu-pacer = { path = "../cedryu-pacer" }

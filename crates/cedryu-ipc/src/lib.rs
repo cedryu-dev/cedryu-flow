@@ -5,8 +5,12 @@ pub mod telemetry;
 use locale::AppLocale;
 use serde::{Deserialize, Serialize};
 pub use telemetry::{
-    runtime_socket_path, runtime_telemetry_path, SharedTelemetryBuffer, TelemetrySnapshot,
+    runtime_socket_path, runtime_telemetry_path, ExtTelemetry, SharedTelemetryBuffer,
+    TelemetrySnapshot, EXT_FLAG_BLIT, EXT_FLAG_HAS_EXT, TELEMETRY_FLAG_ACTIVE,
+    TELEMETRY_FLAG_ANTILAG, TELEMETRY_FLAG_ECO, TELEMETRY_FLAG_OSD, TELEMETRY_FLAG_VRR,
 };
+#[cfg(unix)]
+pub use telemetry::TelemetryMmap;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum ControlMessage {
