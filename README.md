@@ -8,6 +8,8 @@
 
 **Open-source (`Apache-2.0`) 2x Vulkan frame generation for low-VRAM GPUs, laptops, and Linux handhelds — no proprietary DLL extraction, zero game process injection.**
 
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE) [![Vulkan Compute](https://img.shields.io/badge/Vulkan-Compute_1.2%2B-AC162C.svg)](#) [![Platform](https://img.shields.io/badge/Platform-Linux_%7C_Steam_Deck-FCC624.svg)](#) [![Language: Rust](https://img.shields.io/badge/Built_with-Rust-dea584.svg)](#) [![Zero Injection](https://img.shields.io/badge/Game_Injection-Zero-success.svg)](#)
+
 Cedryu Flow is a lightweight Vulkan implicit layer written in Rust that provides 2x optical-flow frame generation on Linux with no external proprietary binaries required. It targets constrained GPUs, laptops, and handheld/SteamOS-class environments where memory footprint and predictable frame pacing matter.
 
 ## Key Engineering Characteristics
@@ -109,6 +111,7 @@ cedryu-run --res 1280x720 --fps 60 --debug -- \
 
 ## Known Limitations & Call for Testers
 
+- **Single-GPU Frame Budget & Headroom:** Frame generation trades spare GPU headroom for 2x output smoothness. On bandwidth-constrained entry GPUs (e.g., MX330: ~9 ms/pair overhead at 720p `vkmark` MAILBOX, ~25.3 ms/pair at 1080p `cedryu-bench` vs. a 33.3 ms 30 FPS budget), enabling single-GPU interpolation on an already GPU-saturated 3D game can lower native base FPS and add input latency. Best suited for **720p/800p handhelds**, **30-FPS-capped / CPU-bound titles & media**, or **dual-GPU offload** where spare compute headroom exists.
 - **Hardware validation scope:** All numbers above were measured on an NVIDIA GeForce MX330 + Intel Iris Xe dual-GPU system. **AMD RADV / Steam Deck (800p) and Intel Arc test reports are actively welcome** — the AMD Wave32/Wave64 and Intel Xe shader profiles are implemented and ready for hardware verification.
 - **Vulkan 1.0 validation warnings:** While synchronization barriers report zero validation errors, Vulkan 1.0 applications using the NVIDIA Warp32 profile trigger SPIR-V subgroup capability validation messages (modern Vulkan 1.1–1.3 games and DXVK/VKD3D are unaffected).
 - **High-frequency repeating geometry:** Thin repeating edges (such as fast-rotating gear teeth) at `FlowScale: 0.50` can soften under large inter-frame displacement.
