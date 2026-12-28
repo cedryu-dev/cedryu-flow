@@ -6,7 +6,7 @@
 
 # Cedryu Flow
 
-**Open-source (`Apache-2.0`), zero-proprietary-DLL, low-VRAM Vulkan compute frame generation layer (`gamescope`-ready).**
+**Open-source (`Apache-2.0`) 2x Vulkan frame generation for low-VRAM GPUs, laptops, and Linux handhelds — no proprietary DLL extraction, zero game process injection.**
 
 Cedryu Flow is a lightweight Vulkan implicit layer written in Rust that provides 2x optical-flow frame generation on Linux with no external proprietary binaries required. It targets constrained GPUs, laptops, and handheld/SteamOS-class environments where memory footprint and predictable frame pacing matter.
 
@@ -112,7 +112,7 @@ cedryu-run --res 1280x720 --fps 60 --debug -- \
 - **Hardware validation scope:** All numbers above were measured on an NVIDIA GeForce MX330 + Intel Iris Xe dual-GPU system. **AMD RADV / Steam Deck (800p) and Intel Arc test reports are actively welcome** — the AMD Wave32/Wave64 and Intel Xe shader profiles are implemented and ready for hardware verification.
 - **Vulkan 1.0 validation warnings:** While synchronization barriers report zero validation errors, Vulkan 1.0 applications using the NVIDIA Warp32 profile trigger SPIR-V subgroup capability validation messages (modern Vulkan 1.1–1.3 games and DXVK/VKD3D are unaffected).
 - **High-frequency repeating geometry:** Thin repeating edges (such as fast-rotating gear teeth) at `FlowScale: 0.50` can soften under large inter-frame displacement.
-- **Experimental Decky plugin:** `plugins/cedryu-deck` is currently an early stub placeholder and is not yet part of the `v0.1.x` runtime release.
+- **Experimental Decky plugin:** `plugins/cedryu-deck` is currently an early stub placeholder and is not yet part of the `v0.2.x` runtime release.
 - **Daemon & TOML template scope:** `cedryud` and `crates/cedryu-ui` are not bundled in the default package yet; `config/cedryuflow.default.toml` is installed as a reference template under `share/doc/cedryu-flow/`. The standalone layer is configured via environment variables and `~/.config/cedryu-flow/config.env`.
 
 ## SteamOS, Arch Linux & Debian Installation
@@ -158,7 +158,9 @@ cedryu-run --res 1280x720 --fps 60 --scale 0.50 -- %command%
 
 - **Scope & Anti-Cheat Note:** Default mode is an opt-in Vulkan implicit layer (`ENABLE_CEDRYU=1`); do not use with anti-cheat protected multiplayer games. `--compositor-hook` validates zero game-process injection in nested desktop Gamescope (`18.18 MB` VRAM, `0` fallbacks, `30.0 -> 60.0 FPS` on MX330), whereas embedded SteamOS Gaming Mode (DRM/KMS) requires compositor-native integration rather than a `VkSwapchainKHR` layer.
 
-### Control Panel, QAM Mode & Gamepad Navigation
+### Control Panel, QAM Mode & Gamepad Navigation (Source Build / Experimental)
+
+> **Note:** `cedryud` and `cedryu-ui` are currently experimental workspace crates and are **not** bundled in the minimal `v0.2.1` release archive. To try the panel commands below, build from source first (`cargo build --release --workspace`).
 - Launch the zero-Electron control panel via `cedryud --app` (or `cedryu-run --panel`), or from your desktop application menu (**Cedryu Flow**).
 - **Compact QAM Mode:** Click **QAM**, press `Alt+Q`, or open with `?mode=qam` for a Steam Deck Quick Access Menu-sized single-column layout (`<= 440px`).
 - **Native Gamepad Navigation:** Plug in any controller (browser Gamepad API) to navigate with D-Pad / Left Stick, `A` to toggle/select, `B` to back out, `LB`/`RB` to switch Simple/Expert, and `View` to toggle QAM.
