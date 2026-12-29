@@ -263,6 +263,8 @@ fn handle_http(
         match (method, path) {
             ("GET", "/api/telemetry") => {
                 let shm_path = runtime_telemetry_path();
+                let (backend_id, backend_name, backend_hdr) =
+                    display_backend_info(cedryu_layer::display::detect_preferred_backend());
                 let shm_opt = TelemetryMmap::open_ro()
                     .ok()
                     .and_then(|m| m.read_consistent(8));
@@ -318,6 +320,11 @@ fn handle_http(
                         "blit": if has_ext { Some(ext.blit) } else { None },
                         "flow_scale": if has_ext && ext.flow_scale_x100 > 0 { ext.flow_scale_x100 as f64 / 100.0 } else { (f64::from(cfg.flow_scale) * 100.0).round() / 100.0 },
                         "locale": cfg.resolved_locale().as_bcp47_str(),
+                        "display_backend": {
+                            "id": backend_id,
+                            "name": backend_name,
+                            "hdr_capable": backend_hdr,
+                        },
                         "gpus": gpus,
                     })
                 } else {
@@ -348,6 +355,11 @@ fn handle_http(
                         "blit": null,
                         "flow_scale": (f64::from(cfg.flow_scale) * 100.0).round() / 100.0,
                         "locale": cfg.resolved_locale().as_bcp47_str(),
+                        "display_backend": {
+                            "id": backend_id,
+                            "name": backend_name,
+                            "hdr_capable": backend_hdr,
+                        },
                         "gpus": gpus,
                     })
                 };
@@ -365,10 +377,15 @@ fn handle_http(
                     "flow_scale": { "min": 0.25, "max": 1.0, "step": 0.05 },
                     "present_modes": ["MAILBOX", "FIFO", "FIFO_RELAXED", "IMMEDIATE"],
                     "vram_budget_mb": 64,
+                    "preferred_display_backend": display_backend_info(cedryu_layer::display::detect_preferred_backend()).0,
+                    "display_backends": ["gamescope", "pipewire", "x11_dri3", "win32_wgc"],
                     "features": {
                         "shm_telemetry": true,
                         "zero_blit": true,
                         "gamescope_ready": true,
+                        "optimus_safe_fallback": true,
+                        "eco_pacer": true,
+                        "headless_c_abi": true,
                         "qam_mode": true,
                         "gamepad_nav": true,
                         "widget_registry": true
@@ -472,4 +489,28 @@ fn handle_http(
         return;
     };
     send_response(&mut stream, "200 OK", mime, &bytes);
+}
+fn display_backend_info(kind: cedryu_layer::display::BackendKind) -> (&'static str, &'static str, bool) {
+    use cedryu_layer::display::BackendKind;
+    match kind {
+        BackendKind::Gamescope => ("gamescope", "Gamescope Host Endpoint (linux-dmabuf-v1)", true),
+        BackendKind::PipeWire => ("pipewire", "Wayland PipeWire ScreenCast (DMA-BUF)", true),
+        BackendKind::X11Dri3 => ("x11_dri3", "X11 Composite + DRI3 (Optimus-Safe)", false),
+        BackendKind::Win32Wgc => ("win32_wgc", "Win32 WGC + DirectComposition Flip-Model", true),
+    }
+}
+
+#[cfg(test)]
+mod display_telemetry_tests {
+    use super::*;
+    use cedryu_layer::display::BackendKind;
+
+    #[test]
+    fn maps_all_display_backends_cleanly() {
+        assert_eq!(display_backend_info(BackendKind::Gamescope).0, "gamescope");
+        assert_eq!(display_backend_info(BackendKind::PipeWire).0, "pipewire");
+        assert_eq!(display_backend_info(BackendKind::X11Dri3).0, "x11_dri3");
+        assert!(!display_backend_info(BackendKind::X11Dri3).2);
+        assert_eq!(display_backend_info(BackendKind::Win32Wgc).0, "win32_wgc");
+    }
 }
