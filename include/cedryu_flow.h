@@ -15,6 +15,7 @@
 
 #if !defined(VK_VERSION_1_0)
 /* ABI-compatible Vulkan handle fallbacks when system vulkan-headers are absent. */
+typedef struct VkInstance_T* VkInstance;
 typedef struct VkPhysicalDevice_T* VkPhysicalDevice;
 typedef struct VkDevice_T* VkDevice;
 typedef struct VkQueue_T* VkQueue;
@@ -67,6 +68,7 @@ typedef struct CedryuCreateInfo {
     uint32_t width;
     uint32_t height;
     VkFormat format;
+    VkInstance instance;
     VkPhysicalDevice physical_device;
     VkDevice device;
     uint32_t compute_queue_family_index;

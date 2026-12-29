@@ -421,6 +421,50 @@ impl CedryuEngine {
         self.res.as_ref().map(|r| r.total_vram_bytes).unwrap_or(0) + 32
     }
 
+    pub fn gpu_ema_us(&self) -> u32 {
+        (self.gpu_ema_ms.max(0.0) * 1000.0).round() as u32
+    }
+
+    pub fn active_flow_extent(&self) -> (u32, u32) {
+        self.res.as_ref().map(|r| (r.flow_w, r.flow_h)).unwrap_or((0, 0))
+    }
+
+    pub fn resize_resources(&mut self, width: u32, height: u32) -> Result<(), vk::Result> {
+        if width == 0 || height == 0 {
+            return Err(vk::Result::ERROR_INITIALIZATION_FAILED);
+        }
+        let need_realloc = match &self.res {
+            Some(r) => r.src_w != width || r.src_h != height,
+            None => true,
+        };
+        if !need_realloc {
+            return Ok(());
+        }
+        if let Some(old) = self.res.take() {
+            unsafe {
+                let _ = self.device.device_wait_idle();
+            }
+            destroy_frame_resources(&self.device, old);
+        }
+        match allocate_frame_resources(
+            &self.instance,
+            self.pdev,
+            &self.device,
+            &self.caps,
+            width,
+            height,
+        ) {
+            Ok(new_res) => {
+                self.res = Some(new_res);
+                self.frame_index = 0;
+                self.curr_slot = 0;
+                self.query_written = [false; RING_SIZE];
+                Ok(())
+            }
+            Err(_) => Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY),
+        }
+    }
+
     pub fn dispatch(&mut self, desc: &CedryuDispatchInfo) -> vk::Result {
         if desc.src_width == 0 || desc.src_height == 0 || desc.dst_width == 0 || desc.dst_height == 0 {
             return vk::Result::ERROR_INITIALIZATION_FAILED;
