@@ -62,7 +62,7 @@ impl MicroRefinerWeights {
             });
         }
         let mut packed_words = Vec::with_capacity(MICRO_REFINER_SSBO_WORDS);
-        for chunk in bytes.chunks_exact(4) {
+        for chunk in bytes.as_chunks::<4>().0 {
             packed_words.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
         }
         Ok(Self { packed_words })

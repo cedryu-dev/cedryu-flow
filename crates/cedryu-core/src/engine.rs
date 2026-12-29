@@ -1041,45 +1041,6 @@ fn find_memory_type(
     select_memory_type_index(&mem_props, type_bits, props)
 }
 
-#[cfg(test)]
-mod vram_alloc_tests {
-    use super::*;
-
-    #[test]
-    fn prefers_pure_device_local_over_host_visible_pool() {
-        let mut mp = vk::PhysicalDeviceMemoryProperties::default();
-        mp.memory_heap_count = 2;
-        mp.memory_heaps[0].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
-        mp.memory_heaps[1].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
-
-        mp.memory_type_count = 2;
-        mp.memory_types[0].heap_index = 0;
-        mp.memory_types[0].property_flags =
-            vk::MemoryPropertyFlags::DEVICE_LOCAL | vk::MemoryPropertyFlags::HOST_VISIBLE;
-        mp.memory_types[1].heap_index = 1;
-        mp.memory_types[1].property_flags = vk::MemoryPropertyFlags::DEVICE_LOCAL;
-
-        let idx = select_memory_type_index(&mp, 0b11, vk::MemoryPropertyFlags::DEVICE_LOCAL)
-            .expect("should pick pure DEVICE_LOCAL");
-        assert_eq!(idx, 1);
-    }
-
-    #[test]
-    fn falls_back_to_unified_memory_on_apu() {
-        let mut mp = vk::PhysicalDeviceMemoryProperties::default();
-        mp.memory_heap_count = 1;
-        mp.memory_heaps[0].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
-
-        mp.memory_type_count = 1;
-        mp.memory_types[0].heap_index = 0;
-        mp.memory_types[0].property_flags =
-            vk::MemoryPropertyFlags::DEVICE_LOCAL | vk::MemoryPropertyFlags::HOST_VISIBLE;
-
-        let idx = select_memory_type_index(&mp, 0b1, vk::MemoryPropertyFlags::DEVICE_LOCAL)
-            .expect("should fall back on unified memory");
-        assert_eq!(idx, 0);
-    }
-}
 
 fn create_buffer(
     instance: &ash::Instance,
@@ -1601,4 +1562,46 @@ unsafe fn cmd_barrier_compat(
     if src_stage.is_empty() { src_stage = vk::PipelineStageFlags::TOP_OF_PIPE; }
     if dst_stage.is_empty() { dst_stage = vk::PipelineStageFlags::BOTTOM_OF_PIPE; }
     device.cmd_pipeline_barrier(cmd, src_stage, dst_stage, dep.dependency_flags, &mem_v1, &[], &img_v1);
+}
+
+#[cfg(test)]
+mod vram_alloc_tests {
+    use super::*;
+
+    #[test]
+    fn prefers_pure_device_local_over_host_visible_pool() {
+        let mut mp = vk::PhysicalDeviceMemoryProperties {
+            memory_heap_count: 2,
+            memory_type_count: 2,
+            ..Default::default()
+        };
+        mp.memory_heaps[0].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
+        mp.memory_heaps[1].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
+        mp.memory_types[0].heap_index = 0;
+        mp.memory_types[0].property_flags =
+            vk::MemoryPropertyFlags::DEVICE_LOCAL | vk::MemoryPropertyFlags::HOST_VISIBLE;
+        mp.memory_types[1].heap_index = 1;
+        mp.memory_types[1].property_flags = vk::MemoryPropertyFlags::DEVICE_LOCAL;
+
+        let idx = select_memory_type_index(&mp, 0b11, vk::MemoryPropertyFlags::DEVICE_LOCAL)
+            .expect("should pick pure DEVICE_LOCAL");
+        assert_eq!(idx, 1);
+    }
+
+    #[test]
+    fn falls_back_to_unified_memory_on_apu() {
+        let mut mp = vk::PhysicalDeviceMemoryProperties {
+            memory_heap_count: 1,
+            memory_type_count: 1,
+            ..Default::default()
+        };
+        mp.memory_heaps[0].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
+        mp.memory_types[0].heap_index = 0;
+        mp.memory_types[0].property_flags =
+            vk::MemoryPropertyFlags::DEVICE_LOCAL | vk::MemoryPropertyFlags::HOST_VISIBLE;
+
+        let idx = select_memory_type_index(&mp, 0b1, vk::MemoryPropertyFlags::DEVICE_LOCAL)
+            .expect("should fall back on unified memory");
+        assert_eq!(idx, 0);
+    }
 }
