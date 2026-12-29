@@ -19,6 +19,19 @@ pub enum EngineProfile {
     DeepQuality       = 5,
 }
 
+impl EngineProfile {
+    pub fn name(self) -> &'static str {
+        match self {
+            EngineProfile::LiteFusedTinyVram => "LiteFusedTinyVram",
+            EngineProfile::IntelXeLowGrf => "IntelXeLowGrf",
+            EngineProfile::SteamDeckHandheld => "SteamDeckHandheld",
+            EngineProfile::LiteFused => "LiteFused",
+            EngineProfile::SteamMachine4K60 => "SteamMachine4K60",
+            EngineProfile::DeepQuality => "DeepQuality",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct HardwareProbeInput {
     pub vendor_id: u32,

@@ -42,6 +42,10 @@ pub struct BackendCaps {
     pub use_ofa_input: bool,
     pub history_format: vk::Format,
     pub flow_scale: f32,
+    pub engine_caps: crate::hardware_probe::EngineCapabilities,
+    pub has_memory_budget_ext: bool,
+    pub vram_budget_mb: u64,
+    pub vram_available_mb: u64,
 }
 
 pub fn select_backend(
@@ -49,7 +53,19 @@ pub fn select_backend(
     pdev: vk::PhysicalDevice,
     requested_profile: u32,
     requested_flow_scale: f32,
+    has_ofa_queue: bool,
+) -> BackendCaps {
+    select_backend_with_extent(instance, pdev, requested_profile, requested_flow_scale, has_ofa_queue, 0, 0)
+}
+
+pub fn select_backend_with_extent(
+    instance: &ash::Instance,
+    pdev: vk::PhysicalDevice,
+    requested_profile: u32,
+    requested_flow_scale: f32,
     _has_ofa_queue: bool,
+    max_width: u32,
+    max_height: u32,
 ) -> BackendCaps {
     let mut subgroup_props = vk::PhysicalDeviceSubgroupProperties::default();
     let mut props2 = vk::PhysicalDeviceProperties2::default().push_next(&mut subgroup_props);
@@ -92,7 +108,51 @@ pub fn select_backend(
         subgroup_quad = true;
     }
 
-    let mem_props = unsafe { instance.get_physical_device_memory_properties(pdev) };
+    let dev_exts = unsafe { instance.enumerate_device_extension_properties(pdev) }.unwrap_or_default();
+    let has_dev_ext = |target: &CStr| -> bool {
+        dev_exts.iter().any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) } == target)
+    };
+    let has_memory_budget_ext = has_dev_ext(c"VK_EXT_memory_budget");
+    let has_coop_matrix = has_dev_ext(c"VK_KHR_cooperative_matrix");
+
+    let has_fast_fp16 = if props.api_version >= vk::API_VERSION_1_1 {
+        let mut f16_feats = vk::PhysicalDeviceShaderFloat16Int8Features::default();
+        let mut feats2 = vk::PhysicalDeviceFeatures2::default().push_next(&mut f16_feats);
+        unsafe { instance.get_physical_device_features2(pdev, &mut feats2) };
+        f16_feats.shader_float16 != 0
+    } else {
+        false
+    };
+
+    let q_props = unsafe { instance.get_physical_device_queue_family_properties(pdev) };
+    let has_dedicated_async_compute = q_props.iter().any(|q| {
+        q.queue_count > 0
+            && q.queue_flags.contains(vk::QueueFlags::COMPUTE)
+            && !q.queue_flags.contains(vk::QueueFlags::GRAPHICS)
+    });
+
+    let (mem_props, vram_budget_bytes, vram_avail_bytes) =
+        if has_memory_budget_ext && props.api_version >= vk::API_VERSION_1_1 {
+            let mut budget_props = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+            let mut mem_props2 =
+                vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget_props);
+            unsafe { instance.get_physical_device_memory_properties2(pdev, &mut mem_props2) };
+            let mp = mem_props2.memory_properties;
+            let mut max_budget = 0u64;
+            let mut max_avail = 0u64;
+            for i in 0..mp.memory_heap_count as usize {
+                if mp.memory_heaps[i].flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL) {
+                    let b = budget_props.heap_budget[i];
+                    let u = budget_props.heap_usage[i];
+                    max_budget = max_budget.max(b);
+                    max_avail = max_avail.max(b.saturating_sub(u));
+                }
+            }
+            (mp, max_budget, max_avail)
+        } else {
+            (unsafe { instance.get_physical_device_memory_properties(pdev) }, 0, 0)
+        };
+
     let vram_bytes: u64 = mem_props.memory_heaps[..mem_props.memory_heap_count as usize]
         .iter()
         .filter(|h| h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
@@ -100,6 +160,24 @@ pub fn select_backend(
         .max()
         .unwrap_or(0);
     let vram_mb = vram_bytes / (1024 * 1024);
+    let vram_budget_mb = if vram_budget_bytes > 0 { vram_budget_bytes / (1024 * 1024) } else { vram_mb };
+    let vram_available_mb = if vram_budget_bytes > 0 { vram_avail_bytes / (1024 * 1024) } else { vram_mb };
+
+    let engine_caps = crate::hardware_probe::select_engine_profile(
+        &crate::hardware_probe::HardwareProbeInput {
+            vendor_id: props.vendor_id,
+            device_id: props.device_id,
+            device_type: props.device_type,
+            dedicated_vram_bytes: vram_bytes,
+            subgroup_size: sg_size,
+            has_subgroup_shuffle: subgroup_shuffle,
+            has_fast_fp16,
+            has_cooperative_matrix: has_coop_matrix,
+            has_dedicated_async_compute,
+            dst_width: max_width,
+            dst_height: max_height,
+        },
+    );
 
     let mut profile = match requested_profile {
         1 => ActiveProfile::Amd,
@@ -148,6 +226,10 @@ pub fn select_backend(
         use_ofa_input: false,
         history_format,
         flow_scale,
+        engine_caps,
+        has_memory_budget_ext,
+        vram_budget_mb,
+        vram_available_mb,
     }
 }
 

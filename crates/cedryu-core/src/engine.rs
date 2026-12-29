@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use crate::backend::{load_embedded_spirv, select_backend, BackendCaps};
+use crate::backend::{load_embedded_spirv, select_backend_with_extent, BackendCaps};
 use crate::{CedryuDispatchInfo, CedryuHostInfo};
 use ash::vk;
 use std::time::Instant;
@@ -150,12 +150,14 @@ impl CedryuEngine {
             },
         };
 
-        let caps = select_backend(
+        let caps = select_backend_with_extent(
             &instance,
             host.physical_device,
             host.requested_profile,
             host.flow_scale,
             host.ofa_queue != vk::Queue::null(),
+            host.max_width,
+            host.max_height,
         );
 
         let linear_sampler = unsafe {
@@ -939,13 +941,33 @@ fn bytes_to_words(bytes: &[u8]) -> Vec<u32> {
     bytes.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect()
 }
 
-fn find_memory_type(
-    instance: &ash::Instance,
-    pdev: vk::PhysicalDevice,
+fn select_memory_type_index(
+    mem_props: &vk::PhysicalDeviceMemoryProperties,
     type_bits: u32,
     props: vk::MemoryPropertyFlags,
 ) -> Result<u32, String> {
-    let mem_props = unsafe { instance.get_physical_device_memory_properties(pdev) };
+    let prefer_pure_vram = props.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+        && !props.contains(vk::MemoryPropertyFlags::HOST_VISIBLE);
+
+    if prefer_pure_vram {
+        for i in 0..mem_props.memory_type_count {
+            if (type_bits & (1 << i)) == 0 {
+                continue;
+            }
+            let mt = mem_props.memory_types[i as usize];
+            let heap_is_vram = (mt.heap_index < mem_props.memory_heap_count)
+                && mem_props.memory_heaps[mt.heap_index as usize]
+                    .flags
+                    .contains(vk::MemoryHeapFlags::DEVICE_LOCAL);
+            if heap_is_vram
+                && mt.property_flags.contains(props)
+                && !mt.property_flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE)
+            {
+                return Ok(i);
+            }
+        }
+    }
+
     for i in 0..mem_props.memory_type_count {
         if (type_bits & (1 << i)) != 0
             && mem_props.memory_types[i as usize].property_flags.contains(props)
@@ -954,6 +976,56 @@ fn find_memory_type(
         }
     }
     Err("No matching Vulkan memory type found".to_string())
+}
+
+fn find_memory_type(
+    instance: &ash::Instance,
+    pdev: vk::PhysicalDevice,
+    type_bits: u32,
+    props: vk::MemoryPropertyFlags,
+) -> Result<u32, String> {
+    let mem_props = unsafe { instance.get_physical_device_memory_properties(pdev) };
+    select_memory_type_index(&mem_props, type_bits, props)
+}
+
+#[cfg(test)]
+mod vram_alloc_tests {
+    use super::*;
+
+    #[test]
+    fn prefers_pure_device_local_over_host_visible_pool() {
+        let mut mp = vk::PhysicalDeviceMemoryProperties::default();
+        mp.memory_heap_count = 2;
+        mp.memory_heaps[0].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
+        mp.memory_heaps[1].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
+
+        mp.memory_type_count = 2;
+        mp.memory_types[0].heap_index = 0;
+        mp.memory_types[0].property_flags =
+            vk::MemoryPropertyFlags::DEVICE_LOCAL | vk::MemoryPropertyFlags::HOST_VISIBLE;
+        mp.memory_types[1].heap_index = 1;
+        mp.memory_types[1].property_flags = vk::MemoryPropertyFlags::DEVICE_LOCAL;
+
+        let idx = select_memory_type_index(&mp, 0b11, vk::MemoryPropertyFlags::DEVICE_LOCAL)
+            .expect("should pick pure DEVICE_LOCAL");
+        assert_eq!(idx, 1);
+    }
+
+    #[test]
+    fn falls_back_to_unified_memory_on_apu() {
+        let mut mp = vk::PhysicalDeviceMemoryProperties::default();
+        mp.memory_heap_count = 1;
+        mp.memory_heaps[0].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
+
+        mp.memory_type_count = 1;
+        mp.memory_types[0].heap_index = 0;
+        mp.memory_types[0].property_flags =
+            vk::MemoryPropertyFlags::DEVICE_LOCAL | vk::MemoryPropertyFlags::HOST_VISIBLE;
+
+        let idx = select_memory_type_index(&mp, 0b1, vk::MemoryPropertyFlags::DEVICE_LOCAL)
+            .expect("should fall back on unified memory");
+        assert_eq!(idx, 0);
+    }
 }
 
 fn create_buffer(

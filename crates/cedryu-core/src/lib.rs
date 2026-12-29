@@ -64,9 +64,13 @@ unsafe fn cedryu_create_inner(
     match CedryuEngine::new_with_procs(host, next_gipa, next_gdpa) {
         Ok(engine) => {
             eprintln!(
-                "[cedryuflow] Ready | GPU: {} | Profile: {} | FlowScale: {:.2} | VRAM: {:.2} MB",
+                "[cedryuflow] Ready | GPU: {} | Profile: {} | Tier: {} (cap {} MB, avail {} MB{}) | FlowScale: {:.2} | VRAM: {:.2} MB",
                 engine.caps.device_name,
                 engine.caps.profile.name(),
+                engine.caps.engine_caps.profile.name(),
+                engine.caps.engine_caps.private_vram_cap_mb,
+                engine.caps.vram_available_mb,
+                if engine.caps.has_memory_budget_ext { " ext" } else { " heap" },
                 engine.caps.flow_scale,
                 engine.vram_usage_bytes() as f64 / (1024.0 * 1024.0),
             );
