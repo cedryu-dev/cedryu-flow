@@ -20,4 +20,5 @@ path = "src/bin/cedryu_bench.rs"
 [dependencies]
 ash = "0.38"
 bytemuck = { version = "1.18", features = ["derive"] }
+cedryu-governor = { path = "../cedryu-governor" }
 

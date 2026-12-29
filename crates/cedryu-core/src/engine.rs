@@ -2,6 +2,7 @@
 use crate::backend::{load_embedded_spirv, select_backend_with_extent, BackendCaps};
 use crate::{CedryuDispatchInfo, CedryuHostInfo};
 use ash::vk;
+use cedryu_governor::{ExecutionTier, LoadGovernor};
 use std::time::Instant;
 
 const RING_SIZE: usize = 4;
@@ -101,6 +102,7 @@ pub struct CedryuEngine {
     query_pool: Option<vk::QueryPool>,
     query_written: [bool; RING_SIZE],
     gpu_ema_ms: f32,
+    governor: LoadGovernor,
     qos_gear: u32,
 
     res: Option<FrameResources>,
@@ -408,6 +410,7 @@ impl CedryuEngine {
             query_pool,
             query_written: [false; RING_SIZE],
             gpu_ema_ms: 3.0,
+            governor: LoadGovernor::new(ExecutionTier::DeepQuality),
             qos_gear: 3,
             res,
             curr_slot: 0,
@@ -528,12 +531,18 @@ impl CedryuEngine {
                     let gpu_ms = ((ts[1] - ts[0]) as f64 * self.caps.timestamp_period as f64 * 1e-6) as f32;
                     if gpu_ms > 0.05 && gpu_ms < 100.0 {
                         self.gpu_ema_ms = self.gpu_ema_ms * 0.85 + gpu_ms * 0.15;
+                        let budget_us = (self.ema_out_ms.clamp(4.0, 33.3) * 1000.0 * 0.65) as f64;
+                        let _ = self.governor.update((gpu_ms * 1000.0) as f64, budget_us);
                     }
                 }
             }
         }
         self.qos_gear = if desc.mode == 2 {
-            if self.gpu_ema_ms > 10.5 { 1 } else if self.gpu_ema_ms > 6.5 { 2 } else { 3 }
+            match self.governor.current_tier {
+                ExecutionTier::DeepQuality => 3,
+                ExecutionTier::LiteFused => 2,
+                ExecutionTier::PassthroughCopy => 1,
+            }
         } else {
             3
         };

@@ -1466,6 +1466,7 @@ pub unsafe extern "system" fn cedryu_QueuePresentKHR(
             || matches!(sc.present_mode, vk::PresentModeKHR::MAILBOX | vk::PresentModeKHR::IMMEDIATE));
     let pace_delay_us = if need_pace { (ema_us * 0.5).clamp(1_000.0, 25_000.0) as u64 } else { 0 };
     sc.last_pace_us = pace_delay_us;
+    sc.pacer.refresh_power_mode(now_tp);
     let spin_us = sc.pacer.spin_window_us();
 
     let sub_res = dev.queue_submit(queue, &[submit], slot.fence);
