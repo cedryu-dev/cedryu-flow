@@ -538,7 +538,16 @@ impl CedryuEngine {
             flow_size_packed: pack_u16x2(res.flow_w, res.flow_h),
             alpha: effective_alpha,
             hdr_soft_knee_white: s_white,
-            sharp_hud_f16: pack_half2x16(desc.sharpness.clamp(0.0, 1.0), 0.72),
+            sharp_hud_f16: pack_half2x16(desc.sharpness.clamp(0.0, 1.0), {
+                static HUD_THRESH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+                *HUD_THRESH.get_or_init(|| {
+                    std::env::var("CEDRYU_HUD_THRESH")
+                        .ok()
+                        .and_then(|s| s.parse::<f32>().ok())
+                        .unwrap_or(0.50)
+                        .clamp(0.05, 0.99)
+                })
+            }),
             cut_div_f16: pack_half2x16(38.0, 3.5),
             input_vel_f16: pack_half2x16(0.0, 0.0),
             conf_smooth_f16: pack_half2x16(0.0, 0.5),
