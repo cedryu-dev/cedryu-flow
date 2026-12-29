@@ -958,24 +958,19 @@ void main() {
     float warp_diff_L0 = sqrt(d_warp0.x * d_warp0.x + 0.65 * dot(d_warp0.yz, d_warp0.yz));
     float prev_hud = texture(u_PrevHudTex, uv).r;
 
-    float v2 = dot(v_bwd, v_bwd);
-    bool moving_cand = (v2 > 0.64);
-    bool has_hud_edge = (grad_c >= 0.022);
-    float static_lim = (prev_hud >= 0.30) ? 0.012 : 0.009;
-    bool static_wins = has_hud_edge && (diff_L0 < static_lim) && (warp_diff_L0 > diff_L0 + 0.016);
-
     float hud_conf = 0.0;
-    if (diff_L0 >= 0.038) {
+    bool moving_cand = (dot(v_bwd, v_bwd) > 0.64);
+    bool has_hud_edge = (grad_c >= 0.022);
+    bool static_wins = has_hud_edge && (diff_L0 < 0.009) && (warp_diff_L0 > diff_L0 + 0.016);
+    if (grad_c < 0.016 || diff_L0 >= 0.038) {
         hud_conf = 0.0;
     } else if (diff_L0 >= 0.014) {
         hud_conf = prev_hud * 0.40;
-    } else if (grad_c < 0.016) {
-        hud_conf = (prev_hud >= 0.25 && diff_L0 < 0.010) ? (prev_hud * 0.85) : 0.0;
     } else if (static_wins && (moving_cand || grad_c > 0.032)) {
         hud_conf = min(1.0, prev_hud + 0.32);
-    } else if (grad_c > 0.045 && diff_L0 < static_lim && prev_hud >= 0.22 && !moving_cand) {
+    } else if (grad_c > 0.045 && diff_L0 < 0.009 && prev_hud >= 0.22 && !moving_cand) {
         hud_conf = min(1.0, prev_hud + 0.22);
-    } else if (diff_L0 < static_lim && prev_hud >= 0.40 && !moving_cand) {
+    } else if (diff_L0 < 0.009 && prev_hud >= 0.40 && !moving_cand) {
         hud_conf = min(1.0, prev_hud + 0.04);
     } else {
         hud_conf = prev_hud * 0.80;
@@ -997,28 +992,14 @@ void main() {
     vec4 n3 = s_flow[ly][xm], n4 = s_flow[ly][lx], n5 = s_flow[ly][xp];
     vec4 n6 = s_flow[yp][xm], n7 = s_flow[yp][lx], n8 = s_flow[yp][xp];
 
-    float hud_history = hud_conf;
-    if (diff_L0 < 0.010 && hud_conf < hud_thresh && v2 <= 1.0) {
-        float nb_same = 0.0;
-        if (abs(L_curr - n0.z) < 0.015) nb_same = max(nb_same, n0.w);
-        if (abs(L_curr - n1.z) < 0.015) nb_same = max(nb_same, n1.w);
-        if (abs(L_curr - n2.z) < 0.015) nb_same = max(nb_same, n2.w);
-        if (abs(L_curr - n3.z) < 0.015) nb_same = max(nb_same, n3.w);
-        if (abs(L_curr - n5.z) < 0.015) nb_same = max(nb_same, n5.w);
-        if (abs(L_curr - n6.z) < 0.015) nb_same = max(nb_same, n6.w);
-        if (abs(L_curr - n7.z) < 0.015) nb_same = max(nb_same, n7.w);
-        if (abs(L_curr - n8.z) < 0.015) nb_same = max(nb_same, n8.w);
-        if (nb_same >= hud_thresh) {
-            hud_history = max(hud_history, min(1.0, nb_same));
-            hud_conf = hud_history;
-        }
-    }
-    // 跨亮度 1px 外框保護僅作用於本幀光流，不寫回歷史貼圖避免逐幀擴散
-    if (diff_L0 < 0.012 && hud_conf < hud_thresh && v2 <= 4.0) {
-        float nb_any = max(max(max(n0.w, n1.w), max(n2.w, n3.w)),
-                           max(max(n5.w, n6.w), max(n7.w, n8.w)));
-        if (nb_any >= hud_thresh) {
-            hud_conf = max(hud_conf, min(1.0, nb_any * 0.90));
+    if (diff_L0 < 0.010 && hud_conf < hud_thresh) {
+        float nb_h = 0.0;
+        if (abs(L_curr - n1.z) < 0.015) nb_h = max(nb_h, n1.w);
+        if (abs(L_curr - n3.z) < 0.015) nb_h = max(nb_h, n3.w);
+        if (abs(L_curr - n5.z) < 0.015) nb_h = max(nb_h, n5.w);
+        if (abs(L_curr - n7.z) < 0.015) nb_h = max(nb_h, n7.w);
+        if (nb_h >= hud_thresh && dot(v_bwd, v_bwd) <= 1.0) {
+            hud_conf = max(hud_conf, min(1.0, nb_h));
         }
     }
 
@@ -1096,7 +1077,7 @@ void main() {
 
     if (in_bounds) {
         imageStore(u_RefinedFlowOut, gid, vec4(v_final, combined_conf, divergence));
-        imageStore(u_HudMaskOut, gid, vec4(hud_history, 0.0, 0.0, 0.0));
+        imageStore(u_HudMaskOut, gid, vec4(hud_conf, 0.0, 0.0, 0.0));
     }
 
     uint div_u8 = in_bounds ? uint(clamp(divergence * 16.0, 0.0, 255.0)) : 0u;
