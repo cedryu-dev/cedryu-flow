@@ -46,3 +46,8 @@ mod tests {
         assert_eq!(negotiate_dmabuf_import(0b0110, 0b0010), Some(1));
     }
 }
+pub mod display;
+pub mod pipewire;
+pub mod gamescope;
+pub mod x11;
+pub mod win32;
