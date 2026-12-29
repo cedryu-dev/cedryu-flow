@@ -87,19 +87,16 @@ mod tests {
     #[test]
     fn downgrades_with_cooldown_and_upgrades_after_60_headroom_frames() {
         let mut gov = LoadGovernor::new(ExecutionTier::DeepQuality);
-        // 超過 90% 預算（10_000 us）觸發降檔並鎖定 30 幀冷卻
         assert_eq!(gov.update(9_500.0, 10_000.0), ExecutionTier::LiteFused);
         assert_eq!(gov.cooldown_remaining(), 30);
 
-        // 冷卻期間即使持續高負載也不會連續跳檔
         for _ in 0..30 {
             assert_eq!(gov.update(9_500.0, 10_000.0), ExecutionTier::LiteFused);
         }
         assert_eq!(gov.cooldown_remaining(), 0);
 
-        // 降至 50% 以下需連續穩定 60 幀才升回 DeepQuality
         for _ in 0..10 {
-            let _ = gov.update(1_000.0, 10_000.0); // 讓 EMA 降到 < 5000
+            let _ = gov.update(1_000.0, 10_000.0);
         }
         let mut upgraded = false;
         for _ in 0..65 {
