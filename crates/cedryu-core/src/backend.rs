@@ -46,6 +46,7 @@ pub struct BackendCaps {
     pub has_memory_budget_ext: bool,
     pub vram_budget_mb: u64,
     pub vram_available_mb: u64,
+    pub neural_mode: crate::neural::NeuralBackendMode,
 }
 
 pub fn select_backend(
@@ -230,6 +231,11 @@ pub fn select_backend_with_extent(
         has_memory_budget_ext,
         vram_budget_mb,
         vram_available_mb,
+        neural_mode: crate::neural::select_neural_mode(
+            engine_caps.profile,
+            has_coop_matrix,
+            has_fast_fp16,
+        ),
     }
 }
 

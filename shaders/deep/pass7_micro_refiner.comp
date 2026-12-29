@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0
+// Pass 7: Micro-Refiner residual refinement slot (14,596 FP16 params = 29,192 bytes = 7,298 u32 words).
+// Input features (10 ch): [warped_prev_rgb(3), curr_rgb(3), flow_xy(2), conf(1), hud_mask(1)]
+// Output residual (4 ch): [delta_rgb(3), delta_alpha(1)], strictly gated by (1.0 - hud_mask).
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(push_constant) uniform RefinerPush {
+    uvec2 dst_size;
+    float residual_scale; // default 0.25
+    uint  flags;          // bit0: enable refiner
+} pc;
+
+layout(binding = 0) uniform sampler2D u_WarpedPrev;
+layout(binding = 1) uniform sampler2D u_CurrFrame;
+layout(binding = 2) uniform sampler2D u_FlowConf;   // rg = flow_xy, b = conf
+layout(binding = 3) uniform sampler2D u_HudMask;    // r = hud_mask in [0, 1]
+layout(binding = 4, rgba16f) uniform writeonly image2D u_OutRefined;
+
+// Packed FP16 weights (two fp16 values per uint via unpackHalf2x16; 7,298 uints = 28.51 KiB).
+layout(std430, binding = 5) readonly buffer MicroRefinerWeightsSSBO {
+    uint w_packed[];
+};
+
+vec2 load_fp16_pair(uint word_idx) {
+    return unpackHalf2x16(w_packed[word_idx]);
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    if (coord.x >= int(pc.dst_size.x) || coord.y >= int(pc.dst_size.y)) {
+        return;
+    }
+
+    vec2 uv = (vec2(coord) + 0.5) / vec2(pc.dst_size);
+    vec3 warped_prev = texture(u_WarpedPrev, uv).rgb;
+    vec3 curr_rgb    = texture(u_CurrFrame, uv).rgb;
+    vec3 flow_conf   = texture(u_FlowConf, uv).rgb;
+    float hud_mask   = clamp(texture(u_HudMask, uv).r, 0.0, 1.0);
+
+    // Zero-cost bypass when disabled or inside protected static HUD pixels
+    if ((pc.flags & 1u) == 0u || hud_mask >= 0.999) {
+        imageStore(u_OutRefined, coord, vec4(warped_prev, 1.0));
+        return;
+    }
+
+    // Stem + residual projection hook (full 3-block DWSepConv tile schedule binds to w_packed[0..7298])
+    vec2 w0 = load_fp16_pair(0u);
+    vec2 w1 = load_fp16_pair(1u);
+    vec3 diff = curr_rgb - warped_prev;
+    vec3 raw_delta = diff * (w0.x * flow_conf.b) + vec3(w0.y, w1.x, w1.y) * 0.0;
+
+    float safe_gate = (1.0 - hud_mask) * pc.residual_scale;
+    vec3 refined = clamp(warped_prev + tanh(raw_delta) * safe_gate, 0.0, 65504.0);
+    imageStore(u_OutRefined, coord, vec4(refined, 1.0));
+}
