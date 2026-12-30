@@ -136,6 +136,8 @@ fn main() {
     for (name, rel_path) in [
         ("stage2b_splat", "../../shaders/lite/stage2b_splat.comp"),
         ("stage2c_midflow", "../../shaders/lite/stage2c_midflow.comp"),
+        ("pass7a_tile_classify", "../../shaders/deep/pass7a_tile_classify.comp"),
+        ("pass7_micro_refiner", "../../shaders/deep/pass7_micro_refiner.comp"),
     ] {
         let out_file = out_dir.join(format!("{}.spv", name));
         compile_shader(compiler, is_glslang, false, Path::new(rel_path), &out_file, &[]);

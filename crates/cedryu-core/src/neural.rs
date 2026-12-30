@@ -174,4 +174,19 @@ mod tests {
             !NeuralRuntimePlan::resolve(NeuralBackendMode::DisabledZeroCost, true, true).active
         );
     }
+
+    #[test]
+    fn bundled_trained_weights_load_and_contain_non_zero_fp16_params() {
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/weights/micro_refiner_fp16.bin");
+        if bundled.exists() {
+            let loaded = MicroRefinerWeights::load_from_file(&bundled)
+                .expect("trained micro_refiner_fp16.bin must match 29,192-byte SSBO spec");
+            assert_eq!(loaded.as_ssbo_words().len(), MICRO_REFINER_SSBO_WORDS);
+            assert!(
+                loaded.as_ssbo_words().iter().any(|&w| w != 0),
+                "trained weights must contain non-zero learned parameters"
+            );
+        }
+    }
 }

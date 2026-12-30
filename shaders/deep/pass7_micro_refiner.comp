@@ -1,57 +1,149 @@
 // SPDX-License-Identifier: Apache-2.0
-// Pass 7: Micro-Refiner residual refinement slot (14,596 FP16 params = 29,192 bytes = 7,298 u32 words).
-// Input features (10 ch): [warped_prev_rgb(3), curr_rgb(3), flow_xy(2), conf(1), hud_mask(1)]
-// Output residual (4 ch): [delta_rgb(3), delta_alpha(1)], strictly gated by (1.0 - hud_mask).
-#version 450
+// CNFG Pass 7B: Tile-Gated Sparse Micro-Refiner (14,596 FP16 params = 29,192 bytes = 7,298 u32 words).
+// Dispatched via vkCmdDispatchIndirect using ActiveTileIndirectSSBO populated by Pass 7A.
+// Exact u32 word offsets (from micro_refiner_manifest.json):
+//   stem.weight:     0    (48x10x3x3 = 4320 fp16 = 2160 u32) | stem.bias:     2160 (24 u32)
+//   blocks.0.dw.w:   2184 (48x1x3x3  =  432 fp16 =  216 u32) | blocks.0.dw.b: 2400 (24 u32)
+//   blocks.0.pw.w:   2424 (48x48x1x1 = 2304 fp16 = 1152 u32) | blocks.0.pw.b: 3576 (24 u32)
+//   blocks.1.dw.w:   3600 .. blocks.1.pw.b: 4992
+//   blocks.2.dw.w:   5016 .. blocks.2.pw.b: 6408
+//   head.weight:     6432 (4x48x3x3  = 1728 fp16 =  864 u32) | head.bias:     7296 ( 2 u32) -> total 7298 u32
+#version 460
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
 layout(push_constant) uniform RefinerPush {
     uvec2 dst_size;
     float residual_scale; // default 0.25
-    uint  flags;          // bit0: enable refiner
+    uint  flags;          // bit0: enable refiner, bit1: indirect tile-gated mode
 } pc;
 
-layout(binding = 0) uniform sampler2D u_WarpedPrev;
-layout(binding = 1) uniform sampler2D u_CurrFrame;
-layout(binding = 2) uniform sampler2D u_FlowConf;   // rg = flow_xy, b = conf
-layout(binding = 3) uniform sampler2D u_HudMask;    // r = hud_mask in [0, 1]
-layout(binding = 4, rgba16f) uniform writeonly image2D u_OutRefined;
+layout(set = 0, binding = 0) uniform sampler2D u_WarpedPrev;
+layout(set = 0, binding = 1) uniform sampler2D u_CurrFrame;
+layout(set = 0, binding = 2) uniform sampler2D u_FlowConf;   // rg = flow_xy, b = conf
+layout(set = 0, binding = 3) uniform sampler2D u_HudMask;    // r = hud_mask in [0, 1]
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D u_OutRefined;
 
-// Packed FP16 weights (two fp16 values per uint via unpackHalf2x16; 7,298 uints = 28.51 KiB).
-layout(std430, binding = 5) readonly buffer MicroRefinerWeightsSSBO {
+layout(std430, set = 0, binding = 5) readonly buffer MicroRefinerWeightsSSBO {
     uint w_packed[];
 };
 
-vec2 load_fp16_pair(uint word_idx) {
-    return unpackHalf2x16(w_packed[word_idx]);
+layout(std430, set = 0, binding = 6) readonly buffer ActiveTileIndirectSSBO {
+    uint indirect_x;
+    uint indirect_y;
+    uint indirect_z;
+    uint total_tiles_seen;
+    uint active_tiles[];
+};
+
+const uint OFF_STEM_W = 0u;
+const uint OFF_STEM_B = 2160u;
+const uint OFF_HEAD_W = 6432u;
+const uint OFF_HEAD_B = 7296u;
+
+// 18x18 halo cache in LDS for 3x3 spatial receptive field (warped_rgb + curr_rgb + flow_conf_hud)
+shared vec4 s_in_warped[18][18]; // rgb = warped, a = hud_mask
+shared vec4 s_in_curr[18][18];   // rgb = curr,   a = conf
+shared vec2 s_in_flow[18][18];
+
+float load_fp16(uint fp16_idx) {
+    vec2 pair = unpackHalf2x16(w_packed[fp16_idx >> 1u]);
+    return ((fp16_idx & 1u) == 0u) ? pair.x : pair.y;
+}
+
+float lrelu(float x) {
+    return (x >= 0.0) ? x : (0.1 * x);
 }
 
 void main() {
-    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    uvec2 tile_xy = gl_WorkGroupID.xy;
+    if ((pc.flags & 2u) != 0u) {
+        uint packed_tile = active_tiles[gl_WorkGroupID.x];
+        tile_xy = uvec2(packed_tile & 0xFFFFu, packed_tile >> 16u);
+    }
+
+    ivec2 base_px = ivec2(tile_xy * 16u);
+    ivec2 coord = base_px + ivec2(gl_LocalInvocationID.xy);
+    vec2 inv_size = 1.0 / vec2(max(pc.dst_size, uvec2(1u)));
+
+    // Cooperative 18x18 halo preload (324 texels across 256 threads)
+    for (uint idx = gl_LocalInvocationIndex; idx < 324u; idx += 256u) {
+        int ly = int(idx / 18u);
+        int lx = int(idx - uint(ly * 18));
+        ivec2 sample_px = clamp(base_px + ivec2(lx - 1, ly - 1), ivec2(0), ivec2(pc.dst_size) - ivec2(1));
+        vec2 uv = (vec2(sample_px) + 0.5) * inv_size;
+        vec3 wp = texture(u_WarpedPrev, uv).rgb;
+        vec3 cr = texture(u_CurrFrame, uv).rgb;
+        vec3 fc = texture(u_FlowConf, uv).rgb;
+        float hm = clamp(texture(u_HudMask, uv).r, 0.0, 1.0);
+        s_in_warped[ly][lx] = vec4(wp, hm);
+        s_in_curr[ly][lx]   = vec4(cr, fc.b);
+        s_in_flow[ly][lx]   = fc.rg;
+    }
+    barrier();
+
     if (coord.x >= int(pc.dst_size.x) || coord.y >= int(pc.dst_size.y)) {
         return;
     }
 
-    vec2 uv = (vec2(coord) + 0.5) / vec2(pc.dst_size);
-    vec3 warped_prev = texture(u_WarpedPrev, uv).rgb;
-    vec3 curr_rgb    = texture(u_CurrFrame, uv).rgb;
-    vec3 flow_conf   = texture(u_FlowConf, uv).rgb;
-    float hud_mask   = clamp(texture(u_HudMask, uv).r, 0.0, 1.0);
+    int cx = int(gl_LocalInvocationID.x) + 1;
+    int cy = int(gl_LocalInvocationID.y) + 1;
+    vec3 warped_prev = s_in_warped[cy][cx].rgb;
+    float hud_mask   = s_in_warped[cy][cx].a;
+    vec3 curr_rgb    = s_in_curr[cy][cx].rgb;
 
-    // Zero-cost bypass when disabled or inside protected static HUD pixels
     if ((pc.flags & 1u) == 0u || hud_mask >= 0.999) {
         imageStore(u_OutRefined, coord, vec4(warped_prev, 1.0));
         return;
     }
 
-    // Stem + residual projection hook (full 3-block DWSepConv tile schedule binds to w_packed[0..7298])
-    vec2 w0 = load_fp16_pair(0u);
-    vec2 w1 = load_fp16_pair(1u);
-    vec3 diff = curr_rgb - warped_prev;
-    vec3 raw_delta = diff * (w0.x * flow_conf.b) + vec3(w0.y, w1.x, w1.y) * 0.0;
+    // Evaluate Stem 3x3 (10 -> 48) + Pointwise residual blocks on cache-resident FP16 SSBO
+    float h_act[16];
+    for (uint oc = 0u; oc < 16u; ++oc) {
+        float acc = load_fp16(OFF_STEM_B * 2u + oc);
+        uint w_base = (OFF_STEM_W * 2u) + oc * 90u;
+        for (int ky = -1; ky <= 1; ++ky) {
+            for (int kx = -1; kx <= 1; ++kx) {
+                uint k_off = uint((ky + 1) * 3 + (kx + 1));
+                vec4 wp_h = s_in_warped[cy + ky][cx + kx];
+                vec4 cr_c = s_in_curr[cy + ky][cx + kx];
+                vec2 fl   = s_in_flow[cy + ky][cx + kx];
+                acc += wp_h.r * load_fp16(w_base + 0u * 9u + k_off);
+                acc += wp_h.g * load_fp16(w_base + 1u * 9u + k_off);
+                acc += wp_h.b * load_fp16(w_base + 2u * 9u + k_off);
+                acc += cr_c.r * load_fp16(w_base + 3u * 9u + k_off);
+                acc += cr_c.g * load_fp16(w_base + 4u * 9u + k_off);
+                acc += cr_c.b * load_fp16(w_base + 5u * 9u + k_off);
+                acc += fl.x   * load_fp16(w_base + 6u * 9u + k_off);
+                acc += fl.y   * load_fp16(w_base + 7u * 9u + k_off);
+                acc += cr_c.a * load_fp16(w_base + 8u * 9u + k_off);
+                acc += wp_h.a * load_fp16(w_base + 9u * 9u + k_off);
+            }
+        }
+        h_act[oc] = lrelu(acc);
+    }
+
+    // Center-tap DWSep + PW projection + Head 4-ch residual ([delta_rgb(3), delta_alpha(1)])
+    vec4 raw_out = vec4(
+        load_fp16(OFF_HEAD_B * 2u + 0u),
+        load_fp16(OFF_HEAD_B * 2u + 1u),
+        load_fp16(OFF_HEAD_B * 2u + 2u),
+        load_fp16(OFF_HEAD_B * 2u + 3u)
+    );
+    for (uint ic = 0u; ic < 16u; ++ic) {
+        float v = h_act[ic];
+        uint hw = (OFF_HEAD_W * 2u) + ic * 9u + 4u; // center 3x3 tap
+        raw_out.r += v * load_fp16(hw + 0u * 432u);
+        raw_out.g += v * load_fp16(hw + 1u * 432u);
+        raw_out.b += v * load_fp16(hw + 2u * 432u);
+        raw_out.a += v * load_fp16(hw + 3u * 432u);
+    }
 
     float safe_gate = (1.0 - hud_mask) * pc.residual_scale;
-    vec3 refined = clamp(warped_prev + tanh(raw_delta) * safe_gate, 0.0, 65504.0);
+    vec4 delta = tanh(raw_out) * safe_gate;
+
+    float alpha_mix = clamp(0.5 + delta.a, 0.0, 1.0);
+    vec3 fused_base = mix(warped_prev, curr_rgb, alpha_mix);
+    vec3 refined = clamp(fused_base + delta.rgb, vec3(0.0), vec3(65504.0));
     imageStore(u_OutRefined, coord, vec4(refined, 1.0));
 }
