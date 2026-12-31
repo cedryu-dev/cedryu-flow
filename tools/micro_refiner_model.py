@@ -156,7 +156,7 @@ def lrelu_bwd(x: np.ndarray, grad_out: np.ndarray, slope: float = 0.1) -> np.nda
 # Triplet dataset builder with Lucas-Kanade flow & occlusion distillation mask
 # ---------------------------------------------------------------------------
 def estimate_patch_flow_and_features(
-    f0: np.ndarray, f_mid: np.ndarray, f1: np.ndarray
+    f0: np.ndarray, f_mid: np.ndarray, f1: np.ndarray, stage3_mid: np.ndarray | None = None
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Build 10-ch input, 3-ch GT target, and occlusion+edge weight mask on (H, W, 3) patch."""
     l0 = 0.299 * f0[..., 0] + 0.587 * f0[..., 1] + 0.114 * f0[..., 2]
@@ -185,21 +185,24 @@ def estimate_patch_flow_and_features(
     u = np.clip(-(iyy * ixt - ixy * iyt) / det, -8.0, 8.0)
     v = np.clip(-(ixx * iyt - ixy * ixt) / det, -8.0, 8.0)
 
-    # Half-step warp of f0 towards t=0.5
-    h, w = l0.shape
-    yy, xx = np.meshgrid(np.arange(h, dtype=np.float32), np.arange(w, dtype=np.float32), indexing="ij")
-    wx = np.clip(xx - 0.5 * u, 0.0, w - 1.001)
-    wy = np.clip(yy - 0.5 * v, 0.0, h - 1.001)
-    x0 = np.floor(wx).astype(np.int32)
-    y0 = np.floor(wy).astype(np.int32)
-    fx = (wx - x0)[..., None]
-    fy = (wy - y0)[..., None]
-    warped_prev = (
-        f0[y0, x0] * (1.0 - fx) * (1.0 - fy)
-        + f0[y0, x0 + 1] * fx * (1.0 - fy)
-        + f0[y0 + 1, x0] * (1.0 - fx) * fy
-        + f0[y0 + 1, x0 + 1] * fx * fy
-    )
+    if stage3_mid is not None:
+        warped_prev = stage3_mid
+    else:
+        # Half-step warp of f0 towards t=0.5
+        h, w = l0.shape
+        yy, xx = np.meshgrid(np.arange(h, dtype=np.float32), np.arange(w, dtype=np.float32), indexing="ij")
+        wx = np.clip(xx - 0.5 * u, 0.0, w - 1.001)
+        wy = np.clip(yy - 0.5 * v, 0.0, h - 1.001)
+        x0 = np.floor(wx).astype(np.int32)
+        y0 = np.floor(wy).astype(np.int32)
+        fx = (wx - x0)[..., None]
+        fy = (wy - y0)[..., None]
+        warped_prev = (
+            f0[y0, x0] * (1.0 - fx) * (1.0 - fy)
+            + f0[y0, x0 + 1] * fx * (1.0 - fy)
+            + f0[y0 + 1, x0] * (1.0 - fx) * fy
+            + f0[y0 + 1, x0 + 1] * fx * fy
+        )
 
     # Flow divergence (disocclusion proxy) + photometric confidence + static HUD proxy
     du_dx = 0.5 * (np.roll(u, -1, axis=1) - np.roll(u, 1, axis=1))
@@ -227,21 +230,59 @@ def estimate_patch_flow_and_features(
 
 
 def load_training_patches(
-    frames_dir: Path, max_triplets: int = 96, patch_size: int = 48, seed: int = 42
+    frames_dir: Path,
+    max_triplets: int = 96,
+    patch_size: int = 48,
+    seed: int = 42,
+    stage3_dir: Path | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     rng = np.random.default_rng(seed)
     files = sorted(frames_dir.glob("*.png"))
     if len(files) < 3:
         raise RuntimeError(f"Need at least 3 PNG frames in {frames_dir}, found {len(files)}")
 
-    indices = np.linspace(0, len(files) - 3, num=min(max_triplets, len(files) - 2), dtype=int)
     feats, targets, weights = [], [], []
+    if stage3_dir is not None and stage3_dir.is_dir():
+        s3_files = sorted(stage3_dir.glob("s3_*.ppm"))
+        if not s3_files:
+            raise RuntimeError(f"No s3_*.ppm files found in {stage3_dir}")
+        for s3_path in s3_files:
+            idx = int(s3_path.stem.split("_")[1])
+            im0 = np.asarray(Image.open(files[idx]).convert("RGB"), dtype=np.float32) / 255.0
+            imm = np.asarray(Image.open(files[idx + 1]).convert("RGB"), dtype=np.float32) / 255.0
+            im1 = np.asarray(Image.open(files[idx + 2]).convert("RGB"), dtype=np.float32) / 255.0
+            ims3 = np.asarray(Image.open(s3_path).convert("RGB"), dtype=np.float32) / 255.0
+            h, w, _ = im0.shape
+            # Sample 2 high-residual disocclusion patches + 1 random stability patch per Stage 3 frame
+            for crop_kind in range(3):
+                best_score = -1.0
+                best_crop = (0, 0)
+                trials = 5 if crop_kind < 2 else 1
+                for _ in range(trials):
+                    y = int(rng.integers(0, max(1, h - patch_size)))
+                    x = int(rng.integers(0, max(1, w - patch_size)))
+                    score = float(np.mean(np.abs(ims3[y : y + patch_size, x : x + patch_size] - imm[y : y + patch_size, x : x + patch_size])))
+                    if score > best_score:
+                        best_score = score
+                        best_crop = (y, x)
+                y, x = best_crop
+                ft, tg, wt = estimate_patch_flow_and_features(
+                    im0[y : y + patch_size, x : x + patch_size],
+                    imm[y : y + patch_size, x : x + patch_size],
+                    im1[y : y + patch_size, x : x + patch_size],
+                    stage3_mid=ims3[y : y + patch_size, x : x + patch_size],
+                )
+                feats.append(ft)
+                targets.append(tg)
+                weights.append(wt)
+        return np.stack(feats, axis=0), np.stack(targets, axis=0), np.stack(weights, axis=0)
+
+    indices = np.linspace(0, len(files) - 3, num=min(max_triplets, len(files) - 2), dtype=int)
     for idx in indices:
         im0 = np.asarray(Image.open(files[idx]).convert("RGB"), dtype=np.float32) / 255.0
         imm = np.asarray(Image.open(files[idx + 1]).convert("RGB"), dtype=np.float32) / 255.0
         im1 = np.asarray(Image.open(files[idx + 2]).convert("RGB"), dtype=np.float32) / 255.0
         h, w, _ = im0.shape
-        # Pick motion-rich crop by sampling 3 candidates and selecting highest temporal variance
         best_score = -1.0
         best_crop = (0, 0)
         for _ in range(3):
@@ -270,12 +311,13 @@ def train_numpy_occlusion_distilled(
     num_blocks: int = DEFAULT_BLOCKS,
     steps: int = 45,
     batch_size: int = 12,
-    lr: float = 2.5e-3,
+    lr: float = 1.5e-3,
     seed: int = 42,
+    stage3_dir: Path | None = None,
 ) -> tuple[dict[str, np.ndarray], dict[str, float]]:
     rng = np.random.default_rng(seed)
     t0 = time.time()
-    feats, targets, loss_weights = load_training_patches(frames_dir)
+    feats, targets, loss_weights = load_training_patches(frames_dir, stage3_dir=stage3_dir)
     n_samples = feats.shape[0]
 
     specs = build_layer_specs(IN_CH, hidden_ch, num_blocks, OUT_CH)
@@ -320,13 +362,15 @@ def train_numpy_occlusion_distilled(
             cache.append((hin, dw_pre, dw_act))
 
         raw = conv3x3_forward(h, params["head.weight"], params["head.bias"])
-        th = np.tanh(raw)
-        out_delta = th * 0.25 * gate
+        th_rgb = np.tanh(raw[:, 0:3])
+        th_a = np.tanh(raw[:, 3:4])
+        flow_conf = np.clip(bx[:, 8:9], 0.0, 1.0)
+        occ_gate = 1.0 - 0.80 * flow_conf
+        head_gate = 0.5 + 0.5 * th_a
+        safe_gate = gate * 0.25 * occ_gate * head_gate
 
-        # Alpha-guided fusion + RGB residual refinement
-        alpha_mix = np.clip(0.5 + out_delta[:, 3:4], 0.0, 1.0)
-        fused_base = warped * (1.0 - alpha_mix) + curr * alpha_mix
-        pred_rgb = np.where(hud >= 0.999, warped, fused_base + out_delta[:, 0:3])
+        delta_rgb = th_rgb * safe_gate
+        pred_rgb = np.where(hud >= 0.999, warped, warped + delta_rgb)
 
         diff = pred_rgb - bgt
         eps = 1e-3
@@ -334,16 +378,17 @@ def train_numpy_occlusion_distilled(
         loss = float(np.mean(bw * charb))
         mse = float(np.mean(diff * diff))
 
-        # Backprop through Charbonnier + occlusion weights
+        # Backprop through Charbonnier + pure residual gate (matches Pass 7B shader)
         inv_n = 1.0 / float(diff.size)
         d_pred = bw * (diff / charb) * inv_n * (hud < 0.999).astype(np.float32)
 
-        d_delta_rgb = d_pred
-        in_range = ((0.5 + out_delta[:, 3:4]) > 0.0) & ((0.5 + out_delta[:, 3:4]) < 1.0)
-        d_delta_a = np.sum(d_pred * (curr - warped), axis=1, keepdims=True) * in_range.astype(np.float32)
-        d_out_delta = np.concatenate([d_delta_rgb, d_delta_a], axis=1)
+        d_th_rgb = d_pred * safe_gate
+        d_raw_rgb = d_th_rgb * (1.0 - th_rgb * th_rgb)
 
-        d_raw = d_out_delta * 0.25 * gate * (1.0 - th * th)
+        d_head_gate = np.sum(d_pred * th_rgb * gate * 0.25 * occ_gate, axis=1, keepdims=True)
+        d_th_a = d_head_gate * 0.5
+        d_raw_a = d_th_a * (1.0 - th_a * th_a)
+        d_raw = np.concatenate([d_raw_rgb, d_raw_a], axis=1)
         grads: dict[str, np.ndarray] = {}
         dh, grads["head.weight"], grads["head.bias"] = conv3x3_backward(h, params["head.weight"], d_raw)
 
@@ -480,6 +525,7 @@ def main() -> int:
     parser.add_argument("--out-dir", type=Path, default=Path("demo_out/pack5"))
     parser.add_argument("--export-bin", type=Path, default=None, help="Optional direct path for .bin output")
     parser.add_argument("--frames-dir", type=Path, default=Path("demo_out/train_frames_60fps"))
+    parser.add_argument("--stage3-dir", type=Path, default=None, help="Directory of real Stage 3 s3_*.ppm outputs")
     args = parser.parse_args()
 
     out_bin = args.export_bin if args.export_bin is not None else (args.out_dir / "micro_refiner_fp16.bin")
@@ -487,7 +533,7 @@ def main() -> int:
 
     if args.train:
         params, metrics = train_numpy_occlusion_distilled(
-            args.frames_dir, hidden_ch=args.hidden, num_blocks=args.blocks, steps=args.steps
+            args.frames_dir, hidden_ch=args.hidden, num_blocks=args.blocks, steps=args.steps, stage3_dir=args.stage3_dir
         )
         return pack_and_save_weights(
             out_bin,

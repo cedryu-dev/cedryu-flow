@@ -87,7 +87,7 @@ void main() {
         s_stage[base + 0u] = packHalf2x16(wp.rg);
         s_stage[base + 1u] = packHalf2x16(vec2(wp.b, cr.r));
         s_stage[base + 2u] = packHalf2x16(cr.gb);
-        s_stage[base + 3u] = packHalf2x16(fc.rg);
+        s_stage[base + 3u] = packHalf2x16(clamp(fc.rg * 0.125, vec2(-1.0), vec2(1.0)));
         s_stage[base + 4u] = packHalf2x16(vec2(fc.b, hm));
     }
     barrier();
@@ -183,7 +183,7 @@ void main() {
                 a1 += dot(x_pair, unpackHalf2x16(s_stage[row1_u32 + ip]));
             }
             vec2 skip_pair = unpackHalf2x16(s_feat[ly][lx][p]);
-            write_feat_pair(ly, lx, p, lrelu(skip_pair.x + a0), lrelu(skip_pair.y + a1));
+            write_feat_pair(ly, lx, p, skip_pair.x + a0, skip_pair.y + a1);
         }
         barrier();
     }
