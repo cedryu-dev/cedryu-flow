@@ -9,6 +9,8 @@ pub const MICRO_REFINER_PARAM_COUNT: usize = 14_596;
 pub const MICRO_REFINER_FP16_BYTES: usize = MICRO_REFINER_PARAM_COUNT * 2; // 29,192 bytes (28.51 KiB)
 pub const MICRO_REFINER_MAX_BYTES: usize = 100_000;
 pub const MICRO_REFINER_SSBO_WORDS: usize = MICRO_REFINER_FP16_BYTES / 4;  // 7,298 u32 words
+pub const DEFAULT_REFINER_WEIGHTS_REL_PATH: &str = "assets/weights/micro_refiner_fp16.bin";
+pub const INDIRECT_DISPATCH_HEADER_BYTES: u64 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NeuralBackendMode {
@@ -118,6 +120,63 @@ impl NeuralRuntimePlan {
     }
 }
 
+pub fn calc_active_tile_indirect_buffer_bytes(dst_width: u32, dst_height: u32) -> u64 {
+    if dst_width == 0 || dst_height == 0 {
+        return INDIRECT_DISPATCH_HEADER_BYTES;
+    }
+    let tiles_x = u64::from(dst_width.div_ceil(16));
+    let tiles_y = u64::from(dst_height.div_ceil(16));
+    INDIRECT_DISPATCH_HEADER_BYTES + tiles_x * tiles_y * 4
+}
+
+pub fn parse_refiner_user_enabled(env_val: Option<&str>) -> bool {
+    let Some(v) = env_val.map(str::trim) else {
+        return true;
+    };
+    !(v.eq_ignore_ascii_case("0")
+        || v.eq_ignore_ascii_case("false")
+        || v.eq_ignore_ascii_case("off")
+        || v.eq_ignore_ascii_case("no"))
+}
+
+pub fn resolve_default_weights(
+    mode: NeuralBackendMode,
+    requested_by_user: bool,
+) -> (NeuralRuntimePlan, Option<MicroRefinerWeights>) {
+    if mode == NeuralBackendMode::DisabledZeroCost || !requested_by_user {
+        return (
+            NeuralRuntimePlan::resolve(mode, requested_by_user, false),
+            None,
+        );
+    }
+
+    let weights = match MicroRefinerWeights::load_from_env() {
+        Some(Ok(w)) => Some(w),
+        Some(Err(err)) => {
+            eprintln!("[cedryuflow] Failed to load CEDRYU_REFINER_WEIGHTS: {err:?}");
+            None
+        }
+        None => {
+            let cwd_path = Path::new(DEFAULT_REFINER_WEIGHTS_REL_PATH);
+            if cwd_path.exists() {
+                MicroRefinerWeights::load_from_file(cwd_path).ok()
+            } else {
+                let ws_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../")
+                    .join(DEFAULT_REFINER_WEIGHTS_REL_PATH);
+                if ws_path.exists() {
+                    MicroRefinerWeights::load_from_file(&ws_path).ok()
+                } else {
+                    None
+                }
+            }
+        }
+    };
+
+    let plan = NeuralRuntimePlan::resolve(mode, requested_by_user, weights.is_some());
+    (plan, if plan.active { weights } else { None })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,5 +247,35 @@ mod tests {
                 "trained weights must contain non-zero learned parameters"
             );
         }
+    }
+
+    #[test]
+    fn active_tile_indirect_buffer_bytes_matches_tile_grid_spec() {
+        assert_eq!(calc_active_tile_indirect_buffer_bytes(0, 1080), 16);
+        assert_eq!(calc_active_tile_indirect_buffer_bytes(16, 16), 20);
+        // 1920x1080 -> 120 * 68 tiles = 8,160 u32 slots + 16B header = 32,656 bytes
+        assert_eq!(calc_active_tile_indirect_buffer_bytes(1920, 1080), 32_656);
+        // Non-divisible extent: 1366x768 -> 86 * 48 tiles = 4,128 slots + 16B = 16,528 bytes
+        assert_eq!(calc_active_tile_indirect_buffer_bytes(1366, 768), 16_528);
+    }
+
+    #[test]
+    fn disabled_zero_cost_skips_weight_allocation_and_io() {
+        let (plan_disabled, weights_disabled) =
+            resolve_default_weights(NeuralBackendMode::DisabledZeroCost, true);
+        assert!(!plan_disabled.active);
+        assert!(!plan_disabled.weights_ready);
+        assert!(weights_disabled.is_none());
+
+        let (plan_user_off, weights_user_off) =
+            resolve_default_weights(NeuralBackendMode::SubgroupFp16Fallback, false);
+        assert!(!plan_user_off.active);
+        assert!(weights_user_off.is_none());
+
+        assert!(parse_refiner_user_enabled(None));
+        assert!(parse_refiner_user_enabled(Some("1")));
+        assert!(!parse_refiner_user_enabled(Some("0")));
+        assert!(!parse_refiner_user_enabled(Some("false")));
+        assert!(!parse_refiner_user_enabled(Some("OFF")));
     }
 }

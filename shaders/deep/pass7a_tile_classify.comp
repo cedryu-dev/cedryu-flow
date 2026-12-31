@@ -15,7 +15,7 @@ layout(set = 0, binding = 0) uniform sampler2D u_WarpedPrev;
 layout(set = 0, binding = 1) uniform sampler2D u_CurrFrame;
 layout(set = 0, binding = 2) uniform sampler2D u_FlowConf;   // rg = flow_xy, b = conf
 layout(set = 0, binding = 3) uniform sampler2D u_HudMask;    // r = static HUD mask in [0, 1]
-layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D u_OutRefined;
+layout(set = 0, binding = 4) writeonly uniform image2D u_OutRefined;
 
 // Matches VkDispatchIndirectCommand { uint x; uint y; uint z; } + pad + packed tile coords
 layout(std430, set = 0, binding = 6) buffer ActiveTileIndirectSSBO {
@@ -31,6 +31,7 @@ shared uint s_needs_refine;
 void main() {
     if (gl_LocalInvocationIndex == 0u) {
         s_needs_refine = 0u;
+        atomicAdd(total_tiles_seen, 1u);
     }
     barrier();
 
@@ -66,8 +67,10 @@ void main() {
 
     if (gl_LocalInvocationIndex == 0u) {
         uint slot = atomicAdd(indirect_x, 1u);
-        indirect_y = 1u;
-        indirect_z = 1u;
+        if (slot == 0u) {
+            indirect_y = 1u;
+            indirect_z = 1u;
+        }
         active_tiles[slot] = (tile_id.x & 0xFFFFu) | ((tile_id.y & 0xFFFFu) << 16u);
     }
 }

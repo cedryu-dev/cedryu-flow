@@ -22,7 +22,7 @@ layout(set = 0, binding = 0) uniform sampler2D u_WarpedPrev;
 layout(set = 0, binding = 1) uniform sampler2D u_CurrFrame;
 layout(set = 0, binding = 2) uniform sampler2D u_FlowConf;   // rg = flow_xy, b = conf
 layout(set = 0, binding = 3) uniform sampler2D u_HudMask;    // r = hud_mask in [0, 1]
-layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D u_OutRefined;
+layout(set = 0, binding = 4) writeonly uniform image2D u_OutRefined;
 
 layout(std430, set = 0, binding = 5) readonly buffer MicroRefinerWeightsSSBO {
     uint w_packed[];

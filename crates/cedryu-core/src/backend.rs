@@ -322,3 +322,15 @@ pub fn load_embedded_spirv(caps: &BackendCaps) -> ShaderBinaries {
         }
     }
 }
+
+pub struct RefinerShaderBinaries {
+    pub pass7a_classify: &'static [u8],
+    pub pass7b_refiner: &'static [u8],
+}
+
+pub fn load_refiner_spirv() -> RefinerShaderBinaries {
+    RefinerShaderBinaries {
+        pass7a_classify: include_bytes!(concat!(env!("OUT_DIR"), "/pass7a_tile_classify.spv")),
+        pass7b_refiner: include_bytes!(concat!(env!("OUT_DIR"), "/pass7_micro_refiner.spv")),
+    }
+}

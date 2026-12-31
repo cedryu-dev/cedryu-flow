@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-use crate::backend::{load_embedded_spirv, select_backend_with_extent, BackendCaps};
+use crate::backend::{
+    load_embedded_spirv, load_refiner_spirv, select_backend_with_extent, BackendCaps,
+};
+use crate::neural::{
+    calc_active_tile_indirect_buffer_bytes, parse_refiner_user_enabled, resolve_default_weights,
+    MicroRefinerWeights, NeuralRuntimePlan, MICRO_REFINER_FP16_BYTES,
+};
 use crate::{CedryuDispatchInfo, CedryuHostInfo};
 use ash::vk;
 use cedryu_governor::{ExecutionTier, LoadGovernor};
@@ -39,6 +45,46 @@ struct Stage3Spec {
     upscale_mode: u32,
     enable_osd: u32,
     pass_mode: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct RefinerClassifyPushConstants {
+    dst_size: [u32; 2],
+    conf_threshold: f32,
+    diff_threshold: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct RefinerInferPushConstants {
+    dst_size: [u32; 2],
+    residual_scale: f32,
+    flags: u32,
+}
+
+struct RefinerTarget {
+    dst_w: u32,
+    dst_h: u32,
+    input_img: ImageResource,
+    active_tile_indirect_buf: vk::Buffer,
+    active_tile_indirect_mem: vk::DeviceMemory,
+    indirect_buf_bytes: u64,
+}
+
+struct RefinerResources {
+    desc_layout: vk::DescriptorSetLayout,
+    desc_pool: vk::DescriptorPool,
+    desc_sets: [vk::DescriptorSet; RING_SIZE],
+    pipe_layout: vk::PipelineLayout,
+    pipe_pass7a: vk::Pipeline,
+    pipe_pass7b: vk::Pipeline,
+    weights_ssbo: vk::Buffer,
+    weights_mem: vk::DeviceMemory,
+    weights_staging_buf: vk::Buffer,
+    weights_staging_mem: vk::DeviceMemory,
+    weights_uploaded: bool,
+    target: Option<RefinerTarget>,
 }
 
 struct ImageResource {
@@ -104,6 +150,9 @@ pub struct CedryuEngine {
     gpu_ema_ms: f32,
     governor: LoadGovernor,
     qos_gear: u32,
+
+    neural_plan: NeuralRuntimePlan,
+    refiner: Option<RefinerResources>,
 
     res: Option<FrameResources>,
     curr_slot: usize,
@@ -381,6 +430,23 @@ impl CedryuEngine {
             None
         };
 
+        let user_refiner_enabled =
+            parse_refiner_user_enabled(std::env::var("CEDRYU_MICRO_REFINER").ok().as_deref());
+        let (neural_plan, refiner_weights) =
+            resolve_default_weights(caps.neural_mode, user_refiner_enabled);
+        let refiner = if let Some(ref weights) = refiner_weights {
+            Some(create_refiner_resources(
+                &instance,
+                host.physical_device,
+                &device,
+                weights,
+                host.max_width,
+                host.max_height,
+            )?)
+        } else {
+            None
+        };
+
         Ok(Self {
             _entry: entry,
             use_sync2,
@@ -412,6 +478,8 @@ impl CedryuEngine {
             gpu_ema_ms: 3.0,
             governor: LoadGovernor::new(ExecutionTier::DeepQuality),
             qos_gear: 3,
+            neural_plan,
+            refiner,
             res,
             curr_slot: 0,
             frame_index: 0,
@@ -421,7 +489,13 @@ impl CedryuEngine {
     }
 
     pub fn vram_usage_bytes(&self) -> u64 {
-        self.res.as_ref().map(|r| r.total_vram_bytes).unwrap_or(0) + 32
+        self.res.as_ref().map(|r| r.total_vram_bytes).unwrap_or(0)
+            + 32
+            + refiner_vram_bytes(self.refiner.as_ref())
+    }
+
+    pub fn neural_plan(&self) -> NeuralRuntimePlan {
+        self.neural_plan
     }
 
     pub fn gpu_ema_us(&self) -> u32 {
@@ -435,6 +509,17 @@ impl CedryuEngine {
     pub fn resize_resources(&mut self, width: u32, height: u32) -> Result<(), vk::Result> {
         if width == 0 || height == 0 {
             return Err(vk::Result::ERROR_INITIALIZATION_FAILED);
+        }
+        if let Some(ref mut refiner) = self.refiner {
+            ensure_refiner_target(
+                &self.instance,
+                self.pdev,
+                &self.device,
+                refiner,
+                width,
+                height,
+            )
+            .map_err(|_| vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)?;
         }
         let need_realloc = match &self.res {
             Some(r) => r.src_w != width || r.src_h != height,
@@ -500,6 +585,21 @@ impl CedryuEngine {
             }
         }
 
+        if let Some(ref mut refiner) = self.refiner {
+            if ensure_refiner_target(
+                &self.instance,
+                self.pdev,
+                &self.device,
+                refiner,
+                desc.dst_width,
+                desc.dst_height,
+            )
+            .is_err()
+            {
+                return vk::Result::ERROR_OUT_OF_DEVICE_MEMORY;
+            }
+        }
+
         let res = self.res.as_mut().unwrap();
         let cmd = desc.cmd;
 
@@ -561,6 +661,37 @@ impl CedryuEngine {
             res.history_src[prev].full_view
         };
 
+        let paper_white = if desc.paper_white_nits > 10.0 { desc.paper_white_nits } else { 240.0 };
+        let s_white = (paper_white / 80.0).max(1.0);
+        let effective_alpha = if self.frame_index == 0 {
+            if desc.mode == 1 { 0.0 } else { 1.0 }
+        } else {
+            desc.alpha
+        };
+
+        let use_upscale = desc.dst_width != desc.src_width || desc.dst_height != desc.src_height;
+        let has_debug = (desc.flags & (2 | 4)) != 0;
+        let fast_passthrough = !has_debug
+            && ((desc.mode != 1 && effective_alpha >= 0.995)
+                || (desc.mode == 1 && effective_alpha <= 0.005));
+        let fast_extrap =
+            !has_debug && (desc.mode == 1 || (desc.mode == 2 && self.qos_gear == 1));
+        let run_refiner = self.refiner.is_some()
+            && !fast_passthrough
+            && !fast_extrap
+            && !has_debug
+            && self.qos_gear >= 3;
+
+        let stage3_dst_view = if run_refiner {
+            self.refiner
+                .as_ref()
+                .and_then(|r| r.target.as_ref())
+                .map(|t| t.input_img.full_view)
+                .unwrap_or(desc.dst_view)
+        } else {
+            desc.dst_view
+        };
+
         update_descriptor_set(
             &self.device,
             dset,
@@ -569,19 +700,31 @@ impl CedryuEngine {
             self.stats_buf,
             desc.src_view,
             prev_src_view,
-            desc.dst_view,
+            stage3_dst_view,
             res,
             curr,
             prev,
         );
 
-        let paper_white = if desc.paper_white_nits > 10.0 { desc.paper_white_nits } else { 240.0 };
-        let s_white = (paper_white / 80.0).max(1.0);
-        let effective_alpha = if self.frame_index == 0 {
-            if desc.mode == 1 { 0.0 } else { 1.0 }
-        } else {
-            desc.alpha
-        };
+        if run_refiner {
+            if let Some(ref refiner) = self.refiner {
+                if let Some(ref target) = refiner.target {
+                    update_refiner_descriptor_set(
+                        &self.device,
+                        refiner.desc_sets[slot],
+                        self.linear_sampler,
+                        target.input_img.full_view,
+                        desc.src_view,
+                        res.mid_flow.full_view,
+                        res.hud[curr].full_view,
+                        desc.dst_view,
+                        refiner.weights_ssbo,
+                        target.active_tile_indirect_buf,
+                        target.indirect_buf_bytes,
+                    );
+                }
+            }
+        }
 
         let frame_meta = ((desc.color_profile & 0xF) << 8)
             | ((desc.mode & 0xF) << 12)
@@ -783,14 +926,6 @@ impl CedryuEngine {
                 );
             }
 
-            let use_upscale = desc.dst_width != desc.src_width || desc.dst_height != desc.src_height;
-            let has_debug = (desc.flags & (2 | 4)) != 0;
-            let fast_passthrough = !has_debug
-                && ((desc.mode != 1 && effective_alpha >= 0.995)
-                    || (desc.mode == 1 && effective_alpha <= 0.005));
-            let fast_extrap = !has_debug
-                && (desc.mode == 1 || (desc.mode == 2 && self.qos_gear == 1));
-
             let pipe3 = if fast_passthrough {
                 if use_upscale { self.pipe_stage3_pass_upscale } else { self.pipe_stage3_pass_native }
             } else if fast_extrap {
@@ -832,8 +967,46 @@ impl CedryuEngine {
                 cmd_barrier_compat(&self.device, self.use_sync2, cmd, &vk::DependencyInfo::default().image_memory_barriers(&mf_b1));
             }
 
+            if run_refiner {
+                if let Some(ref refiner) = self.refiner {
+                    if let Some(ref target) = refiner.target {
+                        let ri_pre = [img_barrier(
+                            target.input_img.image,
+                            1,
+                            vk::PipelineStageFlags2::COMPUTE_SHADER,
+                            vk::AccessFlags2::SHADER_SAMPLED_READ,
+                            vk::PipelineStageFlags2::COMPUTE_SHADER,
+                            vk::AccessFlags2::SHADER_STORAGE_WRITE,
+                            vk::ImageLayout::UNDEFINED,
+                            vk::ImageLayout::GENERAL,
+                        )];
+                        cmd_barrier_compat(
+                            &self.device,
+                            self.use_sync2,
+                            cmd,
+                            &vk::DependencyInfo::default().image_memory_barriers(&ri_pre),
+                        );
+                    }
+                }
+            }
+
             self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipe3);
             self.device.cmd_dispatch(cmd, dst_gx, dst_gy, 1);
+
+            if run_refiner {
+                if let Some(ref mut refiner) = self.refiner {
+                    record_refiner_passes(
+                        &self.device,
+                        self.use_sync2,
+                        cmd,
+                        slot,
+                        desc,
+                        dst_gx,
+                        dst_gy,
+                        refiner,
+                    );
+                }
+            }
 
             if is_new_frame && desc.src_image != vk::Image::null() {
                 let pre_blit = [
@@ -939,6 +1112,9 @@ impl Drop for CedryuEngine {
     fn drop(&mut self) {
         unsafe {
             let _ = self.device.device_wait_idle();
+            if let Some(refiner) = self.refiner.take() {
+                destroy_refiner_resources(&self.device, refiner);
+            }
             if let Some(res) = self.res.take() {
                 destroy_frame_resources(&self.device, res);
             }
@@ -1482,10 +1658,526 @@ fn update_descriptor_set(
     unsafe { device.update_descriptor_sets(&writes, &[]); }
 }
 
+fn refiner_vram_bytes(refiner: Option<&RefinerResources>) -> u64 {
+    let Some(r) = refiner else {
+        return 0;
+    };
+    let target_bytes = r
+        .target
+        .as_ref()
+        .map(|t| t.input_img.alloc_bytes + t.indirect_buf_bytes)
+        .unwrap_or(0);
+    MICRO_REFINER_FP16_BYTES as u64 + target_bytes
+}
+
+fn allocate_refiner_target(
+    instance: &ash::Instance,
+    pdev: vk::PhysicalDevice,
+    device: &ash::Device,
+    dst_w: u32,
+    dst_h: u32,
+) -> Result<RefinerTarget, String> {
+    let input_img = create_image_resource(
+        instance,
+        pdev,
+        device,
+        dst_w,
+        dst_h,
+        1,
+        vk::Format::R16G16B16A16_SFLOAT,
+        vk::ImageUsageFlags::STORAGE
+            | vk::ImageUsageFlags::SAMPLED
+            | vk::ImageUsageFlags::TRANSFER_DST,
+        false,
+    )?;
+    let indirect_buf_bytes = calc_active_tile_indirect_buffer_bytes(dst_w, dst_h);
+    let (active_tile_indirect_buf, active_tile_indirect_mem) = match create_buffer(
+        instance,
+        pdev,
+        device,
+        indirect_buf_bytes,
+        vk::BufferUsageFlags::STORAGE_BUFFER
+            | vk::BufferUsageFlags::INDIRECT_BUFFER
+            | vk::BufferUsageFlags::TRANSFER_DST,
+        vk::MemoryPropertyFlags::DEVICE_LOCAL,
+    ) {
+        Ok(pair) => pair,
+        Err(err) => {
+            destroy_image_resource(device, input_img);
+            return Err(err);
+        }
+    };
+
+    Ok(RefinerTarget {
+        dst_w,
+        dst_h,
+        input_img,
+        active_tile_indirect_buf,
+        active_tile_indirect_mem,
+        indirect_buf_bytes,
+    })
+}
+
+fn destroy_refiner_target(device: &ash::Device, target: RefinerTarget) {
+    destroy_image_resource(device, target.input_img);
+    unsafe {
+        device.destroy_buffer(target.active_tile_indirect_buf, None);
+        device.free_memory(target.active_tile_indirect_mem, None);
+    }
+}
+
+fn ensure_refiner_target(
+    instance: &ash::Instance,
+    pdev: vk::PhysicalDevice,
+    device: &ash::Device,
+    refiner: &mut RefinerResources,
+    dst_w: u32,
+    dst_h: u32,
+) -> Result<(), String> {
+    let need_realloc = match &refiner.target {
+        Some(t) => t.dst_w != dst_w || t.dst_h != dst_h,
+        None => true,
+    };
+    if !need_realloc {
+        return Ok(());
+    }
+    if let Some(old) = refiner.target.take() {
+        unsafe {
+            let _ = device.device_wait_idle();
+        }
+        destroy_refiner_target(device, old);
+    }
+    let new_target = allocate_refiner_target(instance, pdev, device, dst_w, dst_h)?;
+    refiner.target = Some(new_target);
+    Ok(())
+}
+
+fn create_refiner_resources(
+    instance: &ash::Instance,
+    pdev: vk::PhysicalDevice,
+    device: &ash::Device,
+    weights: &MicroRefinerWeights,
+    initial_w: u32,
+    initial_h: u32,
+) -> Result<RefinerResources, String> {
+    let binding_types: [(u32, vk::DescriptorType); 7] = [
+        (0, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
+        (1, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
+        (2, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
+        (3, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
+        (4, vk::DescriptorType::STORAGE_IMAGE),
+        (5, vk::DescriptorType::STORAGE_BUFFER),
+        (6, vk::DescriptorType::STORAGE_BUFFER),
+    ];
+
+    let dsl_bindings: Vec<vk::DescriptorSetLayoutBinding> = binding_types
+        .iter()
+        .map(|&(b, ty)| {
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(b)
+                .descriptor_type(ty)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::COMPUTE)
+        })
+        .collect();
+
+    let desc_layout = unsafe {
+        device
+            .create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&dsl_bindings),
+                None,
+            )
+            .map_err(|e| format!("create_descriptor_set_layout(refiner): {e:?}"))?
+    };
+
+    let pool_sizes = [
+        vk::DescriptorPoolSize::default()
+            .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+            .descriptor_count(4 * RING_SIZE as u32),
+        vk::DescriptorPoolSize::default()
+            .ty(vk::DescriptorType::STORAGE_IMAGE)
+            .descriptor_count(RING_SIZE as u32),
+        vk::DescriptorPoolSize::default()
+            .ty(vk::DescriptorType::STORAGE_BUFFER)
+            .descriptor_count(2 * RING_SIZE as u32),
+    ];
+
+    let desc_pool = unsafe {
+        device
+            .create_descriptor_pool(
+                &vk::DescriptorPoolCreateInfo::default()
+                    .max_sets(RING_SIZE as u32)
+                    .pool_sizes(&pool_sizes),
+                None,
+            )
+            .map_err(|e| format!("create_descriptor_pool(refiner): {e:?}"))?
+    };
+
+    let layouts = [desc_layout; RING_SIZE];
+    let allocated_sets = unsafe {
+        device
+            .allocate_descriptor_sets(
+                &vk::DescriptorSetAllocateInfo::default()
+                    .descriptor_pool(desc_pool)
+                    .set_layouts(&layouts),
+            )
+            .map_err(|e| format!("allocate_descriptor_sets(refiner): {e:?}"))?
+    };
+    let desc_sets = [
+        allocated_sets[0],
+        allocated_sets[1],
+        allocated_sets[2],
+        allocated_sets[3],
+    ];
+
+    let pc_range = [vk::PushConstantRange::default()
+        .stage_flags(vk::ShaderStageFlags::COMPUTE)
+        .offset(0)
+        .size(std::mem::size_of::<RefinerClassifyPushConstants>() as u32)];
+
+    let pipe_layout = unsafe {
+        device
+            .create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default()
+                    .set_layouts(&[desc_layout])
+                    .push_constant_ranges(&pc_range),
+                None,
+            )
+            .map_err(|e| format!("create_pipeline_layout(refiner): {e:?}"))?
+    };
+
+    let spv = load_refiner_spirv();
+    let pipe_pass7a = create_compute_pipeline(device, pipe_layout, spv.pass7a_classify, None)?;
+    let pipe_pass7b = create_compute_pipeline(device, pipe_layout, spv.pass7b_refiner, None)?;
+
+    let (weights_ssbo, weights_mem) = create_buffer(
+        instance,
+        pdev,
+        device,
+        MICRO_REFINER_FP16_BYTES as vk::DeviceSize,
+        vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
+        vk::MemoryPropertyFlags::DEVICE_LOCAL,
+    )?;
+
+    let (weights_staging_buf, weights_staging_mem) = create_buffer(
+        instance,
+        pdev,
+        device,
+        MICRO_REFINER_FP16_BYTES as vk::DeviceSize,
+        vk::BufferUsageFlags::TRANSFER_SRC,
+        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+    )?;
+
+    unsafe {
+        let ptr = device
+            .map_memory(
+                weights_staging_mem,
+                0,
+                MICRO_REFINER_FP16_BYTES as vk::DeviceSize,
+                vk::MemoryMapFlags::empty(),
+            )
+            .map_err(|e| format!("map_memory(weights_staging): {e:?}"))?;
+        let src_bytes: &[u8] = bytemuck::cast_slice(weights.as_ssbo_words());
+        std::ptr::copy_nonoverlapping(src_bytes.as_ptr(), ptr.cast::<u8>(), MICRO_REFINER_FP16_BYTES);
+        device.unmap_memory(weights_staging_mem);
+    }
+
+    let target = if initial_w > 0 && initial_h > 0 {
+        Some(allocate_refiner_target(
+            instance, pdev, device, initial_w, initial_h,
+        )?)
+    } else {
+        None
+    };
+
+    Ok(RefinerResources {
+        desc_layout,
+        desc_pool,
+        desc_sets,
+        pipe_layout,
+        pipe_pass7a,
+        pipe_pass7b,
+        weights_ssbo,
+        weights_mem,
+        weights_staging_buf,
+        weights_staging_mem,
+        weights_uploaded: false,
+        target,
+    })
+}
+
+fn destroy_refiner_resources(device: &ash::Device, mut refiner: RefinerResources) {
+    if let Some(target) = refiner.target.take() {
+        destroy_refiner_target(device, target);
+    }
+    unsafe {
+        device.destroy_pipeline(refiner.pipe_pass7a, None);
+        device.destroy_pipeline(refiner.pipe_pass7b, None);
+        device.destroy_pipeline_layout(refiner.pipe_layout, None);
+        device.destroy_descriptor_pool(refiner.desc_pool, None);
+        device.destroy_descriptor_set_layout(refiner.desc_layout, None);
+        device.destroy_buffer(refiner.weights_ssbo, None);
+        device.free_memory(refiner.weights_mem, None);
+        device.destroy_buffer(refiner.weights_staging_buf, None);
+        device.free_memory(refiner.weights_staging_mem, None);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_refiner_descriptor_set(
+    device: &ash::Device,
+    dset: vk::DescriptorSet,
+    linear_sampler: vk::Sampler,
+    warped_prev_view: vk::ImageView,
+    curr_src_view: vk::ImageView,
+    flow_conf_view: vk::ImageView,
+    hud_mask_view: vk::ImageView,
+    out_refined_view: vk::ImageView,
+    weights_ssbo: vk::Buffer,
+    indirect_buf: vk::Buffer,
+    indirect_buf_bytes: u64,
+) {
+    let b0 = [vk::DescriptorImageInfo::default()
+        .sampler(linear_sampler)
+        .image_view(warped_prev_view)
+        .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+    let b1 = [vk::DescriptorImageInfo::default()
+        .sampler(linear_sampler)
+        .image_view(curr_src_view)
+        .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+    let b2 = [vk::DescriptorImageInfo::default()
+        .sampler(linear_sampler)
+        .image_view(flow_conf_view)
+        .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+    let b3 = [vk::DescriptorImageInfo::default()
+        .sampler(linear_sampler)
+        .image_view(hud_mask_view)
+        .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+    let b4 = [vk::DescriptorImageInfo::default()
+        .image_view(out_refined_view)
+        .image_layout(vk::ImageLayout::GENERAL)];
+    let b5 = [vk::DescriptorBufferInfo::default()
+        .buffer(weights_ssbo)
+        .offset(0)
+        .range(MICRO_REFINER_FP16_BYTES as u64)];
+    let b6 = [vk::DescriptorBufferInfo::default()
+        .buffer(indirect_buf)
+        .offset(0)
+        .range(indirect_buf_bytes)];
+
+    let writes = [
+        vk::WriteDescriptorSet::default()
+            .dst_set(dset)
+            .dst_binding(0)
+            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+            .image_info(&b0),
+        vk::WriteDescriptorSet::default()
+            .dst_set(dset)
+            .dst_binding(1)
+            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+            .image_info(&b1),
+        vk::WriteDescriptorSet::default()
+            .dst_set(dset)
+            .dst_binding(2)
+            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+            .image_info(&b2),
+        vk::WriteDescriptorSet::default()
+            .dst_set(dset)
+            .dst_binding(3)
+            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+            .image_info(&b3),
+        vk::WriteDescriptorSet::default()
+            .dst_set(dset)
+            .dst_binding(4)
+            .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
+            .image_info(&b4),
+        vk::WriteDescriptorSet::default()
+            .dst_set(dset)
+            .dst_binding(5)
+            .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+            .buffer_info(&b5),
+        vk::WriteDescriptorSet::default()
+            .dst_set(dset)
+            .dst_binding(6)
+            .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+            .buffer_info(&b6),
+    ];
+
+    unsafe {
+        device.update_descriptor_sets(&writes, &[]);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn record_refiner_passes(
+    device: &ash::Device,
+    use_sync2: bool,
+    cmd: vk::CommandBuffer,
+    slot: usize,
+    desc: &CedryuDispatchInfo,
+    dst_gx: u32,
+    dst_gy: u32,
+    refiner: &mut RefinerResources,
+) {
+    let Some(ref target) = refiner.target else {
+        return;
+    };
+
+    let mut did_upload_weights = false;
+    if !refiner.weights_uploaded {
+        let copy_region = [vk::BufferCopy::default()
+            .src_offset(0)
+            .dst_offset(0)
+            .size(MICRO_REFINER_FP16_BYTES as vk::DeviceSize)];
+        device.cmd_copy_buffer(
+            cmd,
+            refiner.weights_staging_buf,
+            refiner.weights_ssbo,
+            &copy_region,
+        );
+        refiner.weights_uploaded = true;
+        did_upload_weights = true;
+    }
+
+    device.cmd_fill_buffer(cmd, target.active_tile_indirect_buf, 0, 16, 0);
+
+    let ri_to_read = [img_barrier(
+        target.input_img.image,
+        1,
+        vk::PipelineStageFlags2::COMPUTE_SHADER,
+        vk::AccessFlags2::SHADER_STORAGE_WRITE,
+        vk::PipelineStageFlags2::COMPUTE_SHADER,
+        vk::AccessFlags2::SHADER_SAMPLED_READ,
+        vk::ImageLayout::GENERAL,
+        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+    )];
+    let pre_p7a_bufs = [
+        vk::BufferMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+            .dst_access_mask(
+                vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE,
+            )
+            .buffer(target.active_tile_indirect_buf)
+            .offset(0)
+            .size(16),
+        vk::BufferMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+            .dst_access_mask(vk::AccessFlags2::SHADER_STORAGE_READ)
+            .buffer(refiner.weights_ssbo)
+            .offset(0)
+            .size(MICRO_REFINER_FP16_BYTES as vk::DeviceSize),
+    ];
+    let buf_slice = if did_upload_weights {
+        &pre_p7a_bufs[..2]
+    } else {
+        &pre_p7a_bufs[..1]
+    };
+    cmd_barrier_compat(
+        device,
+        use_sync2,
+        cmd,
+        &vk::DependencyInfo::default()
+            .buffer_memory_barriers(buf_slice)
+            .image_memory_barriers(&ri_to_read),
+    );
+
+    let refiner_dset = refiner.desc_sets[slot];
+    device.cmd_bind_descriptor_sets(
+        cmd,
+        vk::PipelineBindPoint::COMPUTE,
+        refiner.pipe_layout,
+        0,
+        &[refiner_dset],
+        &[],
+    );
+
+    let pc_7a = RefinerClassifyPushConstants {
+        dst_size: [desc.dst_width, desc.dst_height],
+        conf_threshold: 0.78,
+        diff_threshold: 0.06,
+    };
+    device.cmd_push_constants(
+        cmd,
+        refiner.pipe_layout,
+        vk::ShaderStageFlags::COMPUTE,
+        0,
+        bytemuck::bytes_of(&pc_7a),
+    );
+    device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, refiner.pipe_pass7a);
+    device.cmd_dispatch(cmd, dst_gx, dst_gy, 1);
+
+    let p7a_to_p7b_buf = [vk::BufferMemoryBarrier2::default()
+        .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+        .src_access_mask(vk::AccessFlags2::SHADER_STORAGE_WRITE)
+        .dst_stage_mask(
+            vk::PipelineStageFlags2::DRAW_INDIRECT | vk::PipelineStageFlags2::COMPUTE_SHADER,
+        )
+        .dst_access_mask(
+            vk::AccessFlags2::INDIRECT_COMMAND_READ | vk::AccessFlags2::SHADER_STORAGE_READ,
+        )
+        .buffer(target.active_tile_indirect_buf)
+        .offset(0)
+        .size(target.indirect_buf_bytes)];
+    let p7a_to_p7b_mem = [vk::MemoryBarrier2::default()
+        .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+        .src_access_mask(vk::AccessFlags2::SHADER_STORAGE_WRITE)
+        .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+        .dst_access_mask(vk::AccessFlags2::SHADER_STORAGE_WRITE)];
+    cmd_barrier_compat(
+        device,
+        use_sync2,
+        cmd,
+        &vk::DependencyInfo::default()
+            .memory_barriers(&p7a_to_p7b_mem)
+            .buffer_memory_barriers(&p7a_to_p7b_buf),
+    );
+
+    let pc_7b = RefinerInferPushConstants {
+        dst_size: [desc.dst_width, desc.dst_height],
+        residual_scale: 0.25,
+        flags: 0b11,
+    };
+    device.cmd_push_constants(
+        cmd,
+        refiner.pipe_layout,
+        vk::ShaderStageFlags::COMPUTE,
+        0,
+        bytemuck::bytes_of(&pc_7b),
+    );
+    device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, refiner.pipe_pass7b);
+    device.cmd_dispatch_indirect(cmd, target.active_tile_indirect_buf, 0);
+
+    if desc.dst_image != vk::Image::null() {
+        let dst_done = [img_barrier(
+            desc.dst_image,
+            1,
+            vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::SHADER_STORAGE_WRITE,
+            vk::PipelineStageFlags2::ALL_COMMANDS,
+            vk::AccessFlags2::MEMORY_READ
+                | vk::AccessFlags2::SHADER_SAMPLED_READ
+                | vk::AccessFlags2::TRANSFER_READ,
+            vk::ImageLayout::GENERAL,
+            vk::ImageLayout::GENERAL,
+        )];
+        cmd_barrier_compat(
+            device,
+            use_sync2,
+            cmd,
+            &vk::DependencyInfo::default().image_memory_barriers(&dst_done),
+        );
+    }
+}
+
 fn map_stage_v1(s: vk::PipelineStageFlags2) -> vk::PipelineStageFlags {
     let mut out = vk::PipelineStageFlags::empty();
     if s.contains(vk::PipelineStageFlags2::TOP_OF_PIPE) { out |= vk::PipelineStageFlags::TOP_OF_PIPE; }
     if s.contains(vk::PipelineStageFlags2::BOTTOM_OF_PIPE) { out |= vk::PipelineStageFlags::BOTTOM_OF_PIPE; }
+    if s.contains(vk::PipelineStageFlags2::DRAW_INDIRECT) { out |= vk::PipelineStageFlags::DRAW_INDIRECT; }
     if s.contains(vk::PipelineStageFlags2::COMPUTE_SHADER) { out |= vk::PipelineStageFlags::COMPUTE_SHADER; }
     if s.contains(vk::PipelineStageFlags2::TRANSFER) { out |= vk::PipelineStageFlags::TRANSFER; }
     if s.contains(vk::PipelineStageFlags2::ALL_COMMANDS) { out |= vk::PipelineStageFlags::ALL_COMMANDS; }
@@ -1494,6 +2186,9 @@ fn map_stage_v1(s: vk::PipelineStageFlags2) -> vk::PipelineStageFlags {
 
 fn map_access_v1(a: vk::AccessFlags2) -> vk::AccessFlags {
     let mut out = vk::AccessFlags::empty();
+    if a.contains(vk::AccessFlags2::INDIRECT_COMMAND_READ) {
+        out |= vk::AccessFlags::INDIRECT_COMMAND_READ;
+    }
     if a.contains(vk::AccessFlags2::SHADER_READ)
         || a.contains(vk::AccessFlags2::SHADER_SAMPLED_READ)
         || a.contains(vk::AccessFlags2::SHADER_STORAGE_READ)
@@ -1525,6 +2220,7 @@ unsafe fn cmd_barrier_compat(
     let mut src_stage = vk::PipelineStageFlags::empty();
     let mut dst_stage = vk::PipelineStageFlags::empty();
     let mut mem_v1 = Vec::new();
+    let mut buf_v1 = Vec::new();
     let mut img_v1 = Vec::new();
 
     if dep.memory_barrier_count > 0 && !dep.p_memory_barriers.is_null() {
@@ -1537,6 +2233,27 @@ unsafe fn cmd_barrier_compat(
                 vk::MemoryBarrier::default()
                     .src_access_mask(map_access_v1(b.src_access_mask))
                     .dst_access_mask(map_access_v1(b.dst_access_mask)),
+            );
+        }
+    }
+    if dep.buffer_memory_barrier_count > 0 && !dep.p_buffer_memory_barriers.is_null() {
+        let slice = std::slice::from_raw_parts(
+            dep.p_buffer_memory_barriers,
+            dep.buffer_memory_barrier_count as usize,
+        );
+        buf_v1.reserve(slice.len());
+        for b in slice {
+            src_stage |= map_stage_v1(b.src_stage_mask);
+            dst_stage |= map_stage_v1(b.dst_stage_mask);
+            buf_v1.push(
+                vk::BufferMemoryBarrier::default()
+                    .src_access_mask(map_access_v1(b.src_access_mask))
+                    .dst_access_mask(map_access_v1(b.dst_access_mask))
+                    .src_queue_family_index(b.src_queue_family_index)
+                    .dst_queue_family_index(b.dst_queue_family_index)
+                    .buffer(b.buffer)
+                    .offset(b.offset)
+                    .size(b.size),
             );
         }
     }
@@ -1561,7 +2278,7 @@ unsafe fn cmd_barrier_compat(
     }
     if src_stage.is_empty() { src_stage = vk::PipelineStageFlags::TOP_OF_PIPE; }
     if dst_stage.is_empty() { dst_stage = vk::PipelineStageFlags::BOTTOM_OF_PIPE; }
-    device.cmd_pipeline_barrier(cmd, src_stage, dst_stage, dep.dependency_flags, &mem_v1, &[], &img_v1);
+    device.cmd_pipeline_barrier(cmd, src_stage, dst_stage, dep.dependency_flags, &mem_v1, &buf_v1, &img_v1);
 }
 
 #[cfg(test)]
@@ -1603,5 +2320,27 @@ mod vram_alloc_tests {
         let idx = select_memory_type_index(&mp, 0b1, vk::MemoryPropertyFlags::DEVICE_LOCAL)
             .expect("should fall back on unified memory");
         assert_eq!(idx, 0);
+    }
+
+    #[test]
+    fn refiner_push_constants_match_16b_shader_layout_and_zero_cost_vram() {
+        assert_eq!(std::mem::size_of::<RefinerClassifyPushConstants>(), 16);
+        assert_eq!(std::mem::size_of::<RefinerInferPushConstants>(), 16);
+        assert_eq!(refiner_vram_bytes(None), 0);
+    }
+
+    #[test]
+    fn v1_barrier_mapper_preserves_indirect_dispatch_flags() {
+        let stage = map_stage_v1(
+            vk::PipelineStageFlags2::DRAW_INDIRECT | vk::PipelineStageFlags2::COMPUTE_SHADER,
+        );
+        assert!(stage.contains(vk::PipelineStageFlags::DRAW_INDIRECT));
+        assert!(stage.contains(vk::PipelineStageFlags::COMPUTE_SHADER));
+
+        let access = map_access_v1(
+            vk::AccessFlags2::INDIRECT_COMMAND_READ | vk::AccessFlags2::SHADER_STORAGE_READ,
+        );
+        assert!(access.contains(vk::AccessFlags::INDIRECT_COMMAND_READ));
+        assert!(access.contains(vk::AccessFlags::SHADER_READ));
     }
 }
