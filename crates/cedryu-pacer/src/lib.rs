@@ -86,6 +86,13 @@ impl TriModePacer {
         false
     }
 
+    /// 依據目前遊戲實幀 EMA 間隔與已流逝時間，計算對齊任意刷新率（120/144/240Hz/VRR）之連續相位 alpha。
+    pub fn compute_continuous_alpha(&self, elapsed_since_real_us: f64, lookahead_us: f64) -> f32 {
+        let interval = self.game_interval_ema_us.max(2_000.0);
+        let raw = (elapsed_since_real_us.max(0.0) + lookahead_us.max(0.0)) / interval;
+        raw.clamp(0.0, 1.0) as f32
+    }
+
     /// 精準等待至目標呈遞時間點：距離超過 spin_window 時先休眠，最後進入 spin_loop 對齊。
     pub fn pace_until(&self, target: Instant) -> u64 {
         let start = Instant::now();
@@ -102,6 +109,74 @@ impl TriModePacer {
             std::hint::spin_loop();
         }
         Instant::now().saturating_duration_since(start).as_micros() as u64
+    }
+}
+
+/// 純 GPU 粗層光流中位數驅動之甩槍動態相位參數（零 OS 鍵鼠 API 呼叫）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlickPhaseConfig {
+    pub tau_low_px: f32,
+    pub tau_high_px: f32,
+    pub max_shift_to_latest: f32,
+}
+
+impl Default for FlickPhaseConfig {
+    fn default() -> Self {
+        Self {
+            tau_low_px: 10.0,
+            tau_high_px: 48.0,
+            max_shift_to_latest: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlickPhaseResult {
+    pub effective_alpha: f32,
+    pub flick_beta: f32,
+    pub is_scene_cut: bool,
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    if edge1 <= edge0 {
+        return if x >= edge1 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// 計算純 GPU 甩槍感知有效相位 alpha_eff：
+/// - 場景切換直接回退至最新實幀 (1.0)。
+/// - 當粗層光流中位數幅度 |v_global| 介於 [tau_low_px, tau_high_px] 時平滑偏移向 1.0，壓低甩槍黏滯感與拖影。
+pub fn compute_flick_aware_alpha(
+    nominal_alpha: f32,
+    global_flow_mag_px: f32,
+    is_scene_cut: bool,
+    cfg: FlickPhaseConfig,
+) -> FlickPhaseResult {
+    let base = if nominal_alpha.is_finite() {
+        nominal_alpha.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    if is_scene_cut {
+        return FlickPhaseResult {
+            effective_alpha: 1.0,
+            flick_beta: 1.0,
+            is_scene_cut: true,
+        };
+    }
+    let mag = if global_flow_mag_px.is_finite() {
+        global_flow_mag_px.max(0.0)
+    } else {
+        0.0
+    };
+    let beta = smoothstep(cfg.tau_low_px, cfg.tau_high_px, mag) * cfg.max_shift_to_latest.clamp(0.0, 1.0);
+    let effective_alpha = (base + (1.0 - base) * beta).clamp(0.0, 1.0);
+    FlickPhaseResult {
+        effective_alpha,
+        flick_beta: beta,
+        is_scene_cut: false,
     }
 }
 
@@ -144,5 +219,40 @@ mod tests {
         assert_eq!(desktop.pace_until(Instant::now() - Duration::from_millis(1)), 0);
         assert!(parse_battery_discharging("Discharging\n"));
         assert!(!parse_battery_discharging("Charging\n"));
+    }
+
+    #[test]
+    fn flick_aware_phase_shifts_toward_latest_frame_and_handles_cuts() {
+        let cfg = FlickPhaseConfig::default();
+
+        // 低速平移維持原始相位
+        let calm = compute_flick_aware_alpha(0.5, 4.0, false, cfg);
+        assert!((calm.effective_alpha - 0.5).abs() < 1e-5);
+        assert_eq!(calm.flick_beta, 0.0);
+        assert!(!calm.is_scene_cut);
+
+        // 中速甩槍平滑偏移往最新實幀 (1.0)
+        let mid = compute_flick_aware_alpha(0.5, 29.0, false, cfg);
+        assert!(mid.effective_alpha > 0.7 && mid.effective_alpha < 0.8);
+        assert!(mid.flick_beta > 0.4 && mid.flick_beta < 0.6);
+
+        // 高速急轉完全對齊最新實幀
+        let fast = compute_flick_aware_alpha(0.5, 64.0, false, cfg);
+        assert!((fast.effective_alpha - 1.0).abs() < 1e-5);
+
+        // 場景切換直接回退 1.0
+        let cut = compute_flick_aware_alpha(0.25, 0.0, true, cfg);
+        assert!((cut.effective_alpha - 1.0).abs() < 1e-5);
+        assert!(cut.is_scene_cut);
+    }
+
+    #[test]
+    fn continuous_alpha_aligns_arbitrary_refresh_intervals() {
+        let pacer = TriModePacer::new(PacerMode::FixedHz, 60.0, 30);
+        // 60fps interval = 16,666.67us -> elapsed 8,333.33us => alpha ≈ 0.5
+        let half = pacer.compute_continuous_alpha(8_333.33, 0.0);
+        assert!((half - 0.5).abs() < 0.01);
+        assert_eq!(pacer.compute_continuous_alpha(50_000.0, 0.0), 1.0);
+        assert_eq!(pacer.compute_continuous_alpha(-100.0, 0.0), 0.0);
     }
 }
