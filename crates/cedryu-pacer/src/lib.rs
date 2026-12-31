@@ -103,7 +103,7 @@ impl TriModePacer {
         let sleep_guard = Duration::from_micros(spin_us.saturating_add(200));
         let remaining = target.saturating_duration_since(start);
         if remaining > sleep_guard {
-            std::thread::sleep(remaining - Duration::from_micros(spin_us));
+            sleep_coarse_high_res(remaining - Duration::from_micros(spin_us));
         }
         while Instant::now() < target {
             std::hint::spin_loop();
@@ -180,6 +180,74 @@ pub fn compute_flick_aware_alpha(
     }
 }
 
+/// Win32 CreateWaitableTimerExW flag for ~0.5ms high-resolution pacing without global timeBeginPeriod(1).
+pub const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: u32 = 0x0000_0002;
+
+/// Convert a positive duration into negative 100-nanosecond relative due time for Win32 SetWaitableTimer.
+pub fn win32_relative_due_time_100ns(dur: Duration) -> i64 {
+    let ticks = (dur.as_nanos() / 100).clamp(1, i64::MAX as u128) as i64;
+    -ticks
+}
+
+#[cfg(target_os = "windows")]
+fn sleep_coarse_high_res(dur: Duration) {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateWaitableTimerExW(
+            lp_timer_attributes: *const core::ffi::c_void,
+            lp_timer_name: *const u16,
+            dw_flags: u32,
+            dw_desired_access: u32,
+        ) -> *mut core::ffi::c_void;
+        fn SetWaitableTimer(
+            h_timer: *mut core::ffi::c_void,
+            p_due_time: *const i64,
+            l_period: i32,
+            pfn_completion_routine: *const core::ffi::c_void,
+            lp_arg_to_completion_routine: *const core::ffi::c_void,
+            f_resume: i32,
+        ) -> i32;
+        fn WaitForSingleObject(h_handle: *mut core::ffi::c_void, dw_milliseconds: u32) -> u32;
+        fn CloseHandle(h_object: *mut core::ffi::c_void) -> i32;
+    }
+
+    const TIMER_ALL_ACCESS: u32 = 0x001F_0003;
+    const INFINITE: u32 = 0xFFFF_FFFF;
+
+    unsafe {
+        let handle = CreateWaitableTimerExW(
+            core::ptr::null(),
+            core::ptr::null(),
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_ALL_ACCESS,
+        );
+        if handle.is_null() {
+            std::thread::sleep(dur);
+            return;
+        }
+        let due_time = win32_relative_due_time_100ns(dur);
+        let ok = SetWaitableTimer(
+            handle,
+            &due_time,
+            0,
+            core::ptr::null(),
+            core::ptr::null(),
+            0,
+        );
+        if ok != 0 {
+            let _ = WaitForSingleObject(handle, INFINITE);
+        } else {
+            std::thread::sleep(dur);
+        }
+        let _ = CloseHandle(handle);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn sleep_coarse_high_res(dur: Duration) {
+    std::thread::sleep(dur);
+}
+
 fn parse_battery_discharging(status: &str) -> bool {
     status.trim().eq_ignore_ascii_case("Discharging")
 }
@@ -254,5 +322,13 @@ mod tests {
         assert!((half - 0.5).abs() < 0.01);
         assert_eq!(pacer.compute_continuous_alpha(50_000.0, 0.0), 1.0);
         assert_eq!(pacer.compute_continuous_alpha(-100.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn win32_waitable_timer_due_time_uses_negative_100ns_ticks() {
+        assert_eq!(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, 0x0000_0002);
+        assert_eq!(win32_relative_due_time_100ns(Duration::from_micros(500)), -5_000);
+        assert_eq!(win32_relative_due_time_100ns(Duration::from_millis(4)), -40_000);
+        assert_eq!(win32_relative_due_time_100ns(Duration::ZERO), -1);
     }
 }

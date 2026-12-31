@@ -171,6 +171,14 @@ impl SharedTelemetryBuffer {
     }
 }
 
+/// Windows Named Shared Memory object path for 64-byte Seqlock cross-process telemetry.
+pub const WINDOWS_TELEMETRY_SHM_NAME: &str = "Local\\CedryuFlowTelemetryShm";
+
+/// Encode a Rust string slice as a null-terminated UTF-16 buffer for Win32 `*W` APIs.
+pub fn encode_win32_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(core::iter::once(0)).collect()
+}
+
 pub fn runtime_telemetry_path() -> PathBuf {
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
@@ -295,6 +303,134 @@ impl Drop for TelemetryMmap {
     }
 }
 
+#[cfg(windows)]
+pub struct TelemetryMmap {
+    handle: *mut core::ffi::c_void,
+    ptr: *mut SharedTelemetryBuffer,
+}
+
+#[cfg(windows)]
+unsafe impl Send for TelemetryMmap {}
+#[cfg(windows)]
+unsafe impl Sync for TelemetryMmap {}
+
+#[cfg(windows)]
+impl TelemetryMmap {
+    pub fn open_rw() -> std::io::Result<Self> {
+        Self::open_named(WINDOWS_TELEMETRY_SHM_NAME, true)
+    }
+
+    pub fn open_ro() -> std::io::Result<Self> {
+        Self::open_named(WINDOWS_TELEMETRY_SHM_NAME, false)
+    }
+
+    pub fn open_rw_at(path: &Path) -> std::io::Result<Self> {
+        let name = path
+            .to_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(WINDOWS_TELEMETRY_SHM_NAME);
+        Self::open_named(name, true)
+    }
+
+    pub fn open_ro_at(path: &Path) -> std::io::Result<Self> {
+        let name = path
+            .to_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(WINDOWS_TELEMETRY_SHM_NAME);
+        Self::open_named(name, false)
+    }
+
+    fn open_named(name: &str, writable: bool) -> std::io::Result<Self> {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateFileMappingW(
+                h_file: *mut core::ffi::c_void,
+                lp_file_mapping_attributes: *const core::ffi::c_void,
+                fl_protect: u32,
+                dw_maximum_size_high: u32,
+                dw_maximum_size_low: u32,
+                lp_name: *const u16,
+            ) -> *mut core::ffi::c_void;
+            fn OpenFileMappingW(
+                dw_desired_access: u32,
+                b_inherit_handle: i32,
+                lp_name: *const u16,
+            ) -> *mut core::ffi::c_void;
+            fn MapViewOfFile(
+                h_file_mapping_object: *mut core::ffi::c_void,
+                dw_desired_access: u32,
+                dw_file_offset_high: u32,
+                dw_file_offset_low: u32,
+                dw_number_of_bytes_to_map: usize,
+            ) -> *mut core::ffi::c_void;
+            fn CloseHandle(h_object: *mut core::ffi::c_void) -> i32;
+        }
+
+        const INVALID_HANDLE_VALUE: *mut core::ffi::c_void = (-1isize) as *mut core::ffi::c_void;
+        const PAGE_READWRITE: u32 = 0x04;
+        const FILE_MAP_ALL_ACCESS: u32 = 0x000F_001F;
+        const FILE_MAP_READ: u32 = 0x0004;
+
+        let wide = encode_win32_wide(name);
+        let need = core::mem::size_of::<SharedTelemetryBuffer>();
+        let handle = unsafe {
+            if writable {
+                CreateFileMappingW(
+                    INVALID_HANDLE_VALUE,
+                    core::ptr::null(),
+                    PAGE_READWRITE,
+                    0,
+                    need as u32,
+                    wide.as_ptr(),
+                )
+            } else {
+                OpenFileMappingW(FILE_MAP_READ, 0, wide.as_ptr())
+            }
+        };
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let access = if writable { FILE_MAP_ALL_ACCESS } else { FILE_MAP_READ };
+        let view = unsafe { MapViewOfFile(handle, access, 0, 0, need) };
+        if view.is_null() {
+            let err = std::io::Error::last_os_error();
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+            return Err(err);
+        }
+        Ok(Self {
+            handle,
+            ptr: view.cast::<SharedTelemetryBuffer>(),
+        })
+    }
+
+    pub fn publish(&self, snap: &TelemetrySnapshot) {
+        unsafe {
+            (*self.ptr).publish(snap);
+        }
+    }
+
+    pub fn read_consistent(&self, max_spins: usize) -> Option<TelemetrySnapshot> {
+        unsafe { (*self.ptr).read_consistent(max_spins) }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TelemetryMmap {
+    fn drop(&mut self) {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn UnmapViewOfFile(lp_base_address: *const core::ffi::c_void) -> i32;
+            fn CloseHandle(h_object: *mut core::ffi::c_void) -> i32;
+        }
+        unsafe {
+            let _ = UnmapViewOfFile(self.ptr.cast::<core::ffi::c_void>());
+            let _ = CloseHandle(self.handle);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,5 +474,12 @@ mod tests {
         drop(reader);
         drop(writer);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn win32_named_shm_wide_encoding_is_null_terminated() {
+        let wide = encode_win32_wide(WINDOWS_TELEMETRY_SHM_NAME);
+        assert_eq!(wide.last().copied(), Some(0));
+        assert_eq!(wide.len(), WINDOWS_TELEMETRY_SHM_NAME.len() + 1);
     }
 }
