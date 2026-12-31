@@ -136,13 +136,55 @@ if [[ -n "$GPU_ID" ]]; then
 fi
 GAME_ENV=("${LAYER_ENV[@]}" "${GPU_ENV[@]}")
 
+detect_anticheat_services() {
+  local hits=()
+  local comm_file name norm
+  for comm_file in /proc/[0-9]*/comm; do
+    [[ -r "$comm_file" ]] || continue
+    IFS= read -r name < "$comm_file" || continue
+    norm="${name,,}"
+    norm="${norm%.exe}"
+    case "$norm" in
+      easyanticheat*|beservice*|vgc|vgk|randgrid*|pnkbstra*|equ8_helper*)
+        hits+=("$name")
+        ;;
+    esac
+  done
+  local cmd_joined="${GAME_CMD[*]@Q}"
+  case "${cmd_joined,,}" in
+    *easyanticheat*|*beservice*|*vgc*|*vgk*|*randgrid*|*pnkbstra*|*equ8_helper*)
+      hits+=("launch_cmd")
+      ;;
+  esac
+  if [[ "${#hits[@]}" -gt 0 ]]; then
+    printf '%s
+' "${hits[@]}" | sort -u | paste -sd ',' -
+  fi
+}
+
+ANTICHEAT_DETECTED="$(detect_anticheat_services || true)"
+SECURITY_TIER_FALLBACK=0
+if [[ -n "$ANTICHEAT_DETECTED" ]]; then
+  SECURITY_TIER_FALLBACK=1
+  LAYER_ENV+=(CEDRYU_SECURITY_TIER_FALLBACK=1)
+  echo "[cedryu-run] Process Guard detected anti-cheat (${ANTICHEAT_DETECTED}); blocking Tier 1 layer injection and enforcing Tier 0 (Pure External)." >&2
+fi
+
 GAMESCOPE_BIN="$(command -v gamescope 2>/dev/null || { [[ -x /usr/games/gamescope ]] && echo /usr/games/gamescope; } || true)"
 if [[ "$USE_GAMESCOPE" -eq 1 && -z "$GAMESCOPE_BIN" ]]; then
+  if [[ "$SECURITY_TIER_FALLBACK" -eq 1 ]]; then
+    echo "[cedryu-run] gamescope unavailable under active anti-cheat; launching game cleanly without layer injection." >&2
+    exec env -u ENABLE_CEDRYU -u VK_INSTANCE_LAYERS DISABLE_CEDRYU=1 CEDRYU_SECURITY_TIER_FALLBACK=1 "${GPU_ENV[@]}" "${GAME_CMD[@]}"
+  fi
   echo "[cedryu-run] gamescope not found; falling back to direct layer injection." >&2
   USE_GAMESCOPE=0
 fi
 
 if [[ "$USE_GAMESCOPE" -eq 0 ]]; then
+  if [[ "$SECURITY_TIER_FALLBACK" -eq 1 ]]; then
+    echo "[cedryu-run] Refusing --no-gamescope Tier 1 injection under active anti-cheat; launching cleanly." >&2
+    exec env -u ENABLE_CEDRYU -u VK_INSTANCE_LAYERS DISABLE_CEDRYU=1 CEDRYU_SECURITY_TIER_FALLBACK=1 "${GPU_ENV[@]}" "${GAME_CMD[@]}"
+  fi
   if [[ "$HOOK_COMPOSITOR" == "1" ]]; then
     echo "[cedryu-run] --compositor requires gamescope." >&2
     exit 1
@@ -162,7 +204,9 @@ fi
 if [[ -n "$FPS" ]]; then GS_ARGS+=(-r "$FPS"); fi
 GS_ARGS+=("${GS_EXTRA[@]}")
 
-if [[ "$HOOK_COMPOSITOR" == "auto" ]]; then
+if [[ "$SECURITY_TIER_FALLBACK" -eq 1 ]]; then
+  HOOK_COMPOSITOR=1
+elif [[ "$HOOK_COMPOSITOR" == "auto" ]]; then
   if [[ -n "${GAMESCOPE_WAYLAND_DISPLAY:-}" ]]; then
     HOOK_COMPOSITOR=0
   else

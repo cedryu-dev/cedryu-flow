@@ -265,6 +265,7 @@ fn handle_http(
                 let shm_path = runtime_telemetry_path();
                 let (backend_id, backend_name, backend_hdr) =
                     display_backend_info(cedryu_layer::display::detect_preferred_backend());
+                let pg = crate::process_guard::scan_system_process_guard();
                 let shm_opt = TelemetryMmap::open_ro()
                     .ok()
                     .and_then(|m| m.read_consistent(8));
@@ -320,6 +321,9 @@ fn handle_http(
                         "blit": if has_ext { Some(ext.blit) } else { None },
                         "flow_scale": if has_ext && ext.flow_scale_x100 > 0 { ext.flow_scale_x100 as f64 / 100.0 } else { (f64::from(cfg.flow_scale) * 100.0).round() / 100.0 },
                         "locale": cfg.resolved_locale().as_bcp47_str(),
+                        "security_tier": pg.effective_tier.as_str(),
+                        "security_tier_fallback": pg.security_tier_fallback,
+                        "detected_anticheat": pg.detected_services,
                         "display_backend": {
                             "id": backend_id,
                             "name": backend_name,
@@ -355,6 +359,9 @@ fn handle_http(
                         "blit": null,
                         "flow_scale": (f64::from(cfg.flow_scale) * 100.0).round() / 100.0,
                         "locale": cfg.resolved_locale().as_bcp47_str(),
+                        "security_tier": pg.effective_tier.as_str(),
+                        "security_tier_fallback": pg.security_tier_fallback,
+                        "detected_anticheat": pg.detected_services,
                         "display_backend": {
                             "id": backend_id,
                             "name": backend_name,
@@ -370,6 +377,7 @@ fn handle_http(
                     send_json(&mut stream, "500 Internal Server Error", &json!({ "error": "lock poisoned" }));
                     return;
                 };
+                let pg = crate::process_guard::scan_system_process_guard();
                 send_json(&mut stream, "200 OK", &json!({
                     "version": env!("CARGO_PKG_VERSION"),
                     "api_version": 1,
@@ -377,9 +385,13 @@ fn handle_http(
                     "flow_scale": { "min": 0.25, "max": 1.0, "step": 0.05 },
                     "present_modes": ["MAILBOX", "FIFO", "FIFO_RELAXED", "IMMEDIATE"],
                     "vram_budget_mb": 64,
+                    "security_tier": pg.effective_tier.as_str(),
+                    "security_tier_fallback": pg.security_tier_fallback,
                     "preferred_display_backend": display_backend_info(cedryu_layer::display::detect_preferred_backend()).0,
                     "display_backends": ["gamescope", "pipewire", "x11_dri3", "win32_wgc"],
                     "features": {
+                        "cnfg": true,
+                        "process_guard": true,
                         "shm_telemetry": true,
                         "zero_blit": true,
                         "gamescope_ready": true,
