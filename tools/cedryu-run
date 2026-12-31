@@ -12,6 +12,8 @@ RES="${CEDRYU_RES:-}"
 OUT="${CEDRYU_OUT:-}"
 FPS="${CEDRYU_FPS:-}"
 PREFER_GPU="${CEDRYU_GPU:-auto}"
+CROSS_GPU_OFFLOAD="${CEDRYU_OFFLOAD:-0}"
+CNFG_GPU="${CEDRYU_CNFG_GPU:-auto}"
 FLOW_SCALE="${CEDRYU_FLOW_SCALE:-}"
 SHARPNESS="${CEDRYU_SHARPNESS:-}"
 BYPASS="${CEDRYU_BYPASS:-0}"
@@ -30,7 +32,9 @@ Options:
   -w, --res WxH       Internal render resolution (e.g. 1280x720)
   -W, --out WxH       Output/window resolution (defaults to --res)
   -r, --fps N         Target output refresh rate for gamescope (e.g. 60)
-      --gpu MODE      GPU preference: auto | nvidia | amd | intel | VID:DID (default: auto)
+      --gpu MODE      Render GPU preference: auto | nvidia | amd | intel | VID:DID (default: auto)
+      --offload       Cross-GPU offload: dGPU renders game, iGPU/secondary GPU runs CNFG
+      --cnfg-gpu MODE Secondary GPU for CNFG under --offload (auto | intel | amd | nvidia | VID:DID)
       --scale F       Optical-flow scale 0.25-1.0 (default: 0.50)
       --flags N       Pass CEDRYU_FLAGS debug/runtime bitmask
       --pace-all      Force half-frame pacing in all present modes (default in --compositor)
@@ -60,6 +64,8 @@ while [[ $# -gt 0 ]]; do
     -W|--out) OUT="${2:?missing WxH}"; shift 2 ;;
     -r|--fps) FPS="${2:?missing FPS}"; shift 2 ;;
     --gpu) PREFER_GPU="${2:?missing GPU mode}"; shift 2 ;;
+    --offload) CROSS_GPU_OFFLOAD=1; shift ;;
+    --cnfg-gpu) CNFG_GPU="${2:?missing CNFG GPU mode}"; CROSS_GPU_OFFLOAD=1; shift 2 ;;
     --scale) FLOW_SCALE="${2:?missing scale}"; shift 2 ;;
     --flags) FLAGS="${2:?missing flags}"; shift 2 ;;
     --pace-all) PACE_ALL=1; shift ;;
@@ -123,6 +129,32 @@ if [[ -n "$FLAGS" ]]; then LAYER_ENV+=(CEDRYU_FLAGS="$FLAGS"); fi
 if [[ -n "$FLOW_SCALE" ]]; then LAYER_ENV+=(CEDRYU_FLOW_SCALE="$FLOW_SCALE"); fi
 if [[ -n "$SHARPNESS" ]]; then LAYER_ENV+=(CEDRYU_SHARPNESS="$SHARPNESS"); fi
 if [[ "$BYPASS" -eq 1 ]]; then LAYER_ENV+=(CEDRYU_BYPASS=1); fi
+
+CNFG_GPU_ID=""
+if [[ "$CROSS_GPU_OFFLOAD" -eq 1 && "$GPU_COUNT" -gt 1 && -n "$GPU_ID" ]]; then
+  OTHER_IDS="$(printf '%s\n' "$ALL_IDS" | grep -vi "^${GPU_ID}$" || true)"
+  if [[ "$CNFG_GPU" == *:* ]]; then
+    CNFG_GPU_ID="$CNFG_GPU"
+  elif [[ "$CNFG_GPU" != "auto" ]]; then
+    case "${CNFG_GPU,,}" in
+      intel)  CNFG_GPU_ID="$(printf '%s\n' "$OTHER_IDS" | grep -i '^8086:' | head -n1 || true)" ;;
+      amd)    CNFG_GPU_ID="$(printf '%s\n' "$OTHER_IDS" | grep -i '^1002:' | head -n1 || true)" ;;
+      nvidia) CNFG_GPU_ID="$(printf '%s\n' "$OTHER_IDS" | grep -i '^10de:' | head -n1 || true)" ;;
+      *)      echo "[cedryu-run] Unknown --cnfg-gpu value: $CNFG_GPU" >&2; exit 1 ;;
+    esac
+  else
+    CNFG_GPU_ID="$(printf '%s\n' "$OTHER_IDS" | grep -i '^8086:' | head -n1 || true)"
+    if [[ -z "$CNFG_GPU_ID" ]]; then CNFG_GPU_ID="$(printf '%s\n' "$OTHER_IDS" | grep -i '^1002:' | head -n1 || true)"; fi
+    if [[ -z "$CNFG_GPU_ID" ]]; then CNFG_GPU_ID="$(printf '%s\n' "$OTHER_IDS" | head -n1 || true)"; fi
+  fi
+  if [[ -n "$CNFG_GPU_ID" && "${CNFG_GPU_ID,,}" != "${GPU_ID,,}" ]]; then
+    LAYER_ENV+=(CEDRYU_CROSS_GPU_OFFLOAD=1 CEDRYU_CNFG_GPU="$CNFG_GPU_ID")
+    echo "[cedryu-run] Cross-GPU Offload active: Game=${GPU_ID} -> CNFG=${CNFG_GPU_ID}" >&2
+  else
+    CNFG_GPU_ID=""
+    echo "[cedryu-run] Cross-GPU Offload requested but no distinct secondary GPU found; using single GPU." >&2
+  fi
+fi
 
 GPU_ENV=()
 if [[ -n "$GPU_ID" ]]; then
@@ -193,7 +225,8 @@ if [[ "$USE_GAMESCOPE" -eq 0 ]]; then
 fi
 
 GS_ARGS=()
-if [[ -n "$GPU_ID" ]]; then GS_ARGS+=(--prefer-vk-device "$GPU_ID"); fi
+GS_DEVICE_ID="${CNFG_GPU_ID:-$GPU_ID}"
+if [[ -n "$GS_DEVICE_ID" ]]; then GS_ARGS+=(--prefer-vk-device "$GS_DEVICE_ID"); fi
 if [[ -n "$RES" ]]; then
   GS_ARGS+=(-w "${RES%x*}" -h "${RES#*x}")
   if [[ -z "$OUT" ]]; then OUT="$RES"; fi
@@ -220,7 +253,11 @@ if [[ "$HOOK_COMPOSITOR" == "1" ]]; then
     PACE_ALL=1
     export CEDRYU_PACE_ALL=1
   fi
-  exec env "${LAYER_ENV[@]}" CEDRYU_HOOK_COMPOSITOR=1 \
+  COMPOSITOR_ENV=("${LAYER_ENV[@]}" CEDRYU_HOOK_COMPOSITOR=1)
+  if [[ -n "$CNFG_GPU_ID" ]]; then
+    COMPOSITOR_ENV+=(MESA_VK_DEVICE_SELECT="${CNFG_GPU_ID}!")
+  fi
+  exec env "${COMPOSITOR_ENV[@]}" \
     "$GAMESCOPE_BIN" "${GS_ARGS[@]}" -- \
     env -u ENABLE_CEDRYU -u CEDRYU_HOOK_COMPOSITOR -u CEDRYU_DEBUG_LAYER \
         -u CEDRYU_PACE_ALL -u CEDRYU_NO_PACER -u CEDRYU_FORCE_BARRIER_V1 \

@@ -283,6 +283,22 @@ fn handle_http(
                     guard.config_path.display().to_string(),
                 );
                 drop(guard);
+                let offload_req = std::env::var("CEDRYU_CROSS_GPU_OFFLOAD").as_deref() == Ok("1");
+                let offload_cnfg = std::env::var("CEDRYU_CNFG_GPU").ok();
+                let offload_plan = cedryu_layer::offload::plan_cross_gpu_offload(
+                    &gpus,
+                    offload_req,
+                    Some(cfg.gpu.as_str()),
+                    offload_cnfg.as_deref(),
+                    cfg!(target_os = "windows"),
+                );
+                let offload_json = json!({
+                    "enabled": offload_plan.enabled,
+                    "multi_gpu_available": offload_plan.multi_gpu_available,
+                    "render_gpu": offload_plan.render_gpu.as_ref().map(|g| &g.pci_id),
+                    "cnfg_gpu": offload_plan.cnfg_gpu.as_ref().map(|g| &g.pci_id),
+                    "transport": offload_plan.transport.as_str(),
+                });
 
                 let resp = if let Some(snap) = shm_opt {
                     let ext = snap.ext();
@@ -324,6 +340,7 @@ fn handle_http(
                         "security_tier": pg.effective_tier.as_str(),
                         "security_tier_fallback": pg.security_tier_fallback,
                         "detected_anticheat": pg.detected_services,
+                        "cross_gpu_offload": offload_json,
                         "display_backend": {
                             "id": backend_id,
                             "name": backend_name,
@@ -362,6 +379,7 @@ fn handle_http(
                         "security_tier": pg.effective_tier.as_str(),
                         "security_tier_fallback": pg.security_tier_fallback,
                         "detected_anticheat": pg.detected_services,
+                        "cross_gpu_offload": offload_json,
                         "display_backend": {
                             "id": backend_id,
                             "name": backend_name,
@@ -378,6 +396,13 @@ fn handle_http(
                     return;
                 };
                 let pg = crate::process_guard::scan_system_process_guard();
+                let offload_preview = cedryu_layer::offload::plan_cross_gpu_offload(
+                    &guard.gpus,
+                    true,
+                    Some(guard.config.gpu.as_str()),
+                    std::env::var("CEDRYU_CNFG_GPU").ok().as_deref(),
+                    cfg!(target_os = "windows"),
+                );
                 send_json(&mut stream, "200 OK", &json!({
                     "version": env!("CARGO_PKG_VERSION"),
                     "api_version": 1,
@@ -392,6 +417,7 @@ fn handle_http(
                     "features": {
                         "cnfg": true,
                         "process_guard": true,
+                        "cross_gpu_offload": offload_preview.multi_gpu_available,
                         "shm_telemetry": true,
                         "zero_blit": true,
                         "gamescope_ready": true,
@@ -401,6 +427,12 @@ fn handle_http(
                         "qam_mode": true,
                         "gamepad_nav": true,
                         "widget_registry": true
+                    },
+                    "cross_gpu_topology": {
+                        "multi_gpu_available": offload_preview.multi_gpu_available,
+                        "recommended_render_gpu": offload_preview.render_gpu.as_ref().map(|g| &g.pci_id),
+                        "recommended_cnfg_gpu": offload_preview.cnfg_gpu.as_ref().map(|g| &g.pci_id),
+                        "transport": offload_preview.transport.as_str(),
                     },
                     "gpus": guard.gpus,
                 }));
