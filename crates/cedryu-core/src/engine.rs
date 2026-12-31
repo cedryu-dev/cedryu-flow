@@ -752,7 +752,12 @@ impl CedryuEngine {
             frame_meta,
             frame_index: self.frame_index,
             osd_telemetry_a: (est_fps_x10 & 0xFFFF) | (((self.ema_out_ms * 1000.0) as u32 & 0xFFFF) << 16),
-            osd_telemetry_b: (self.caps.profile as u32 & 0xF) | ((desc.mode & 0xF) << 4),
+            osd_telemetry_b: pack_osd_telemetry_b(
+                self.caps.profile as u32,
+                desc.mode,
+                run_refiner,
+                self.gpu_ema_ms,
+            ),
             reserved_nes: [self.qos_gear, 0, 0],
         };
 
@@ -1144,6 +1149,14 @@ impl Drop for CedryuEngine {
 
 fn div_ceil(a: u32, b: u32) -> u32 { a.div_ceil(b) }
 fn pack_u16x2(x: u32, y: u32) -> u32 { (x & 0xFFFF) | ((y & 0xFFFF) << 16) }
+
+fn pack_osd_telemetry_b(profile: u32, mode: u32, cnfg_active: bool, gpu_ema_ms: f32) -> u32 {
+    let gpu_ms_x10 = (gpu_ema_ms.max(0.0) * 10.0).round().clamp(0.0, 999.0) as u32;
+    (profile & 0xF)
+        | ((mode & 0xF) << 4)
+        | (u32::from(cnfg_active) << 8)
+        | ((gpu_ms_x10 & 0xFFFF) << 16)
+}
 
 fn f32_to_f16(value: f32) -> u16 {
     let bits = value.to_bits();
@@ -2342,5 +2355,19 @@ mod vram_alloc_tests {
         );
         assert!(access.contains(vk::AccessFlags::INDIRECT_COMMAND_READ));
         assert!(access.contains(vk::AccessFlags::SHADER_READ));
+    }
+
+    #[test]
+    fn osd_telemetry_b_packs_cnfg_mode_and_gpu_ms_x10() {
+        let cnfg = pack_osd_telemetry_b(2, 0, true, 1.46);
+        assert_eq!(cnfg & 0xF, 2);
+        assert_eq!((cnfg >> 8) & 1, 1);
+        assert_eq!((cnfg >> 16) & 0xFFFF, 15);
+
+        let lite = pack_osd_telemetry_b(1, 2, false, 0.84);
+        assert_eq!(lite & 0xF, 1);
+        assert_eq!((lite >> 4) & 0xF, 2);
+        assert_eq!((lite >> 8) & 1, 0);
+        assert_eq!((lite >> 16) & 0xFFFF, 8);
     }
 }
