@@ -1,13 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// CNFG Pass 7B: Tile-Gated Sparse Micro-Refiner (full 48-ch, 3x DWSepResBlock).
+// CNFG Pass 7B: Tile-Gated Sparse Micro-Refiner (full 48-ch, 3x DWSepResBlock, full LDS weight broadcast).
 // 14,596 FP16 params = 29,192 bytes = 7,298 u32 words.
-// Exact u32 word offsets (from demo_out/pack5/micro_refiner_manifest.json):
-//   stem.weight:     0    (48x10x3x3 = 4320 fp16 = 2160 u32) | stem.bias:     2160 (24 u32)
-//   blocks.0.dw.w:   2184 (48x1x3x3  =  432 fp16 =  216 u32) | blocks.0.dw.b: 2400 (24 u32)
-//   blocks.0.pw.w:   2424 (48x48x1x1 = 2304 fp16 = 1152 u32) | blocks.0.pw.b: 3576 (24 u32)
-//   blocks.1.*:      3600 .. 5015  (stride = 1416 u32)
-//   blocks.2.*:      5016 .. 6431  (stride = 1416 u32)
-//   head.weight:     6432 (4x48x3x3  = 1728 fp16 =  864 u32) | head.bias:     7296 ( 2 u32)
 #version 460
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
@@ -41,23 +34,24 @@ const uint OFF_STEM_B = 2160u;
 const uint OFF_BLOCK0 = 2184u;
 const uint BLOCK_STRIDE = 1416u;
 const uint OFF_HEAD_W = 6432u;
-const uint OFF_HEAD_B = 7296u;
 
-// 16x16x48 packed FP16 feature map = 24,576 bytes (< 32 KiB guaranteed Vulkan LDS)
-shared uint s_feat[16][16][24];
+// Total LDS = 24,576 + 6,480 + 1,456 = 32,512 B (< 32,768 B guaranteed limit)
+shared uint s_feat[16][16][24]; // 16x16x48 FP16 activations
+shared uint s_stage[1620];      // Reused: 18x18x5 input halo -> 1416 block weights -> 866 head weights
+shared uint s_stem_w[364];      // 4 channel-pairs of Stem weights (360 u32) + biases (4 u32)
 
-float load_fp16(uint fp16_idx) {
-    vec2 pair = unpackHalf2x16(w_packed[fp16_idx >> 1u]);
+float stem_fp16(uint fp16_idx) {
+    vec2 pair = unpackHalf2x16(s_stem_w[fp16_idx >> 1u]);
+    return ((fp16_idx & 1u) == 0u) ? pair.x : pair.y;
+}
+
+float stage_fp16(uint fp16_idx) {
+    vec2 pair = unpackHalf2x16(s_stage[fp16_idx >> 1u]);
     return ((fp16_idx & 1u) == 0u) ? pair.x : pair.y;
 }
 
 float lrelu(float x) {
     return (x >= 0.0) ? x : (0.1 * x);
-}
-
-float read_feat(int ly, int lx, uint ch) {
-    vec2 p = unpackHalf2x16(s_feat[clamp(ly, 0, 15)][clamp(lx, 0, 15)][ch >> 1u]);
-    return ((ch & 1u) == 0u) ? p.x : p.y;
 }
 
 void write_feat_pair(int ly, int lx, uint pair_idx, float a, float b) {
@@ -73,121 +67,170 @@ void main() {
 
     int lx = int(gl_LocalInvocationID.x);
     int ly = int(gl_LocalInvocationID.y);
+    uint tid = uint(ly * 16 + lx);
     ivec2 coord = ivec2(tile_xy * 16u) + ivec2(lx, ly);
     vec2 inv_size = 1.0 / vec2(max(pc.dst_size, uvec2(1u)));
     ivec2 max_px = ivec2(pc.dst_size) - ivec2(1);
 
-    bool in_bounds = (coord.x < int(pc.dst_size.x)) && (coord.y < int(pc.dst_size.y));
-    ivec2 c_px = clamp(coord, ivec2(0), max_px);
-    vec2 c_uv = (vec2(c_px) + 0.5) * inv_size;
-    vec3 warped_prev = texture(u_WarpedPrev, c_uv).rgb;
-    vec3 curr_rgb    = texture(u_CurrFrame, c_uv).rgb;
-    float hud_mask   = clamp(texture(u_HudMask, c_uv).r, 0.0, 1.0);
-
-    // 1. Stem 3x3: 10 -> 48
-    float act[48];
-    for (uint oc = 0u; oc < 48u; ++oc) {
-        float acc = load_fp16(OFF_STEM_B * 2u + oc);
-        uint w_base = (OFF_STEM_W * 2u) + oc * 90u;
-        for (int ky = -1; ky <= 1; ++ky) {
-            for (int kx = -1; kx <= 1; ++kx) {
-                uint k_off = uint((ky + 1) * 3 + (kx + 1));
-                ivec2 sp = clamp(coord + ivec2(kx, ky), ivec2(0), max_px);
-                vec2 uv = (vec2(sp) + 0.5) * inv_size;
-                vec3 wp = texture(u_WarpedPrev, uv).rgb;
-                vec3 cr = texture(u_CurrFrame, uv).rgb;
-                vec3 fc = texture(u_FlowConf, uv).rgb;
-                float hm = clamp(texture(u_HudMask, uv).r, 0.0, 1.0);
-                acc += wp.r * load_fp16(w_base + 0u * 9u + k_off);
-                acc += wp.g * load_fp16(w_base + 1u * 9u + k_off);
-                acc += wp.b * load_fp16(w_base + 2u * 9u + k_off);
-                acc += cr.r * load_fp16(w_base + 3u * 9u + k_off);
-                acc += cr.g * load_fp16(w_base + 4u * 9u + k_off);
-                acc += cr.b * load_fp16(w_base + 5u * 9u + k_off);
-                acc += fc.r * load_fp16(w_base + 6u * 9u + k_off);
-                acc += fc.g * load_fp16(w_base + 7u * 9u + k_off);
-                acc += fc.b * load_fp16(w_base + 8u * 9u + k_off);
-                acc += hm   * load_fp16(w_base + 9u * 9u + k_off);
-            }
-        }
-        act[oc] = lrelu(acc);
-    }
-    for (uint p = 0u; p < 24u; ++p) {
-        write_feat_pair(ly, lx, p, act[p * 2u], act[p * 2u + 1u]);
+    // 0. Cooperative 18x18 input + 1px halo preload into s_stage[0..1619]
+    ivec2 tile_origin = ivec2(tile_xy * 16u) - ivec2(1);
+    for (uint idx = tid; idx < 324u; idx += 256u) {
+        int iy = int(idx / 18u);
+        int ix = int(idx - uint(iy) * 18u);
+        ivec2 sp = clamp(tile_origin + ivec2(ix, iy), ivec2(0), max_px);
+        vec2 uv = (vec2(sp) + 0.5) * inv_size;
+        vec3 wp = textureLod(u_WarpedPrev, uv, 0.0).rgb;
+        vec3 cr = textureLod(u_CurrFrame, uv, 0.0).rgb;
+        vec3 fc = textureLod(u_FlowConf, uv, 0.0).rgb;
+        float hm = clamp(textureLod(u_HudMask, uv, 0.0).r, 0.0, 1.0);
+        uint base = idx * 5u;
+        s_stage[base + 0u] = packHalf2x16(wp.rg);
+        s_stage[base + 1u] = packHalf2x16(vec2(wp.b, cr.r));
+        s_stage[base + 2u] = packHalf2x16(cr.gb);
+        s_stage[base + 3u] = packHalf2x16(fc.rg);
+        s_stage[base + 4u] = packHalf2x16(vec2(fc.b, hm));
     }
     barrier();
 
-    // 2. Three DWSepResBlocks (48ch -> 48ch with residual skip)
-    for (uint blk = 0u; blk < 3u; ++blk) {
-        uint dw_w_off = (OFF_BLOCK0 + blk * BLOCK_STRIDE) * 2u;
-        uint dw_b_off = dw_w_off + 432u;
-        uint pw_w_off = dw_b_off + 48u;
-        uint pw_b_off = pw_w_off + 2304u;
+    vec2 self_fc_hm = unpackHalf2x16(s_stage[(uint(ly + 1) * 18u + uint(lx + 1)) * 5u + 4u]);
+    float flow_conf = clamp(self_fc_hm.x, 0.0, 1.0);
+    float hud_mask  = clamp(self_fc_hm.y, 0.0, 1.0);
 
-        float dw_out[48];
-        for (uint ch = 0u; ch < 48u; ++ch) {
-            float acc = load_fp16(dw_b_off + ch);
-            uint wb = dw_w_off + ch * 9u;
+    // 1. Stem 3x3: 10 -> 48 in 6 LDS-cached chunks of 4 channel-pairs (8 channels)
+    for (uint c = 0u; c < 6u; ++c) {
+        uint w_off = OFF_STEM_W + c * 360u;
+        for (uint i = tid; i < 360u; i += 256u) {
+            s_stem_w[i] = w_packed[w_off + i];
+        }
+        if (tid < 4u) {
+            s_stem_w[360u + tid] = w_packed[OFF_STEM_B + c * 4u + tid];
+        }
+        barrier();
+
+        for (uint lp = 0u; lp < 4u; ++lp) {
+            vec2 b_pair = unpackHalf2x16(s_stem_w[360u + lp]);
+            float acc0 = b_pair.x;
+            float acc1 = b_pair.y;
+            uint wb0 = (lp * 2u) * 90u;
+            uint wb1 = wb0 + 90u;
             for (int ky = -1; ky <= 1; ++ky) {
+                uint row_base = uint(ly + 1 + ky) * 18u;
                 for (int kx = -1; kx <= 1; ++kx) {
+                    uint in_base = (row_base + uint(lx + 1 + kx)) * 5u;
                     uint k_off = uint((ky + 1) * 3 + (kx + 1));
-                    acc += read_feat(ly + ky, lx + kx, ch) * load_fp16(wb + k_off);
+                    vec2 p0 = unpackHalf2x16(s_stage[in_base + 0u]);
+                    vec2 p1 = unpackHalf2x16(s_stage[in_base + 1u]);
+                    vec2 p2 = unpackHalf2x16(s_stage[in_base + 2u]);
+                    vec2 p3 = unpackHalf2x16(s_stage[in_base + 3u]);
+                    vec2 p4 = unpackHalf2x16(s_stage[in_base + 4u]);
+
+                    acc0 += p0.x * stem_fp16(wb0 +  0u + k_off) + p0.y * stem_fp16(wb0 +  9u + k_off)
+                          + p1.x * stem_fp16(wb0 + 18u + k_off) + p1.y * stem_fp16(wb0 + 27u + k_off)
+                          + p2.x * stem_fp16(wb0 + 36u + k_off) + p2.y * stem_fp16(wb0 + 45u + k_off)
+                          + p3.x * stem_fp16(wb0 + 54u + k_off) + p3.y * stem_fp16(wb0 + 63u + k_off)
+                          + p4.x * stem_fp16(wb0 + 72u + k_off) + p4.y * stem_fp16(wb0 + 81u + k_off);
+
+                    acc1 += p0.x * stem_fp16(wb1 +  0u + k_off) + p0.y * stem_fp16(wb1 +  9u + k_off)
+                          + p1.x * stem_fp16(wb1 + 18u + k_off) + p1.y * stem_fp16(wb1 + 27u + k_off)
+                          + p2.x * stem_fp16(wb1 + 36u + k_off) + p2.y * stem_fp16(wb1 + 45u + k_off)
+                          + p3.x * stem_fp16(wb1 + 54u + k_off) + p3.y * stem_fp16(wb1 + 63u + k_off)
+                          + p4.x * stem_fp16(wb1 + 72u + k_off) + p4.y * stem_fp16(wb1 + 81u + k_off);
                 }
             }
-            dw_out[ch] = lrelu(acc);
+            write_feat_pair(ly, lx, c * 4u + lp, lrelu(acc0), lrelu(acc1));
         }
-
-        for (uint oc = 0u; oc < 48u; ++oc) {
-            float acc = load_fp16(pw_b_off + oc);
-            uint wb = pw_w_off + oc * 48u;
-            for (uint ic = 0u; ic < 48u; ++ic) {
-                acc += dw_out[ic] * load_fp16(wb + ic);
-            }
-            act[oc] = lrelu(act[oc] + acc);
-        }
-
         barrier();
+    }
+
+    // 2. Three DWSepResBlocks (s_stage caches all 1,416 u32 block weights per block)
+    vec2 dw_pairs[24];
+    for (uint blk = 0u; blk < 3u; ++blk) {
+        uint blk_u32 = OFF_BLOCK0 + blk * BLOCK_STRIDE;
+        for (uint i = tid; i < 1416u; i += 256u) {
+            s_stage[i] = w_packed[blk_u32 + i];
+        }
+        barrier();
+
         for (uint p = 0u; p < 24u; ++p) {
-            write_feat_pair(ly, lx, p, act[p * 2u], act[p * 2u + 1u]);
+            vec2 b_pair = unpackHalf2x16(s_stage[216u + p]);
+            float a0 = b_pair.x;
+            float a1 = b_pair.y;
+            uint wb0 = (p * 2u) * 9u;
+            uint wb1 = wb0 + 9u;
+            for (int ky = -1; ky <= 1; ++ky) {
+                int ny = clamp(ly + ky, 0, 15);
+                for (int kx = -1; kx <= 1; ++kx) {
+                    int nx = clamp(lx + kx, 0, 15);
+                    uint k_off = uint((ky + 1) * 3 + (kx + 1));
+                    vec2 f_pair = unpackHalf2x16(s_feat[ny][nx][p]);
+                    a0 += f_pair.x * stage_fp16(wb0 + k_off);
+                    a1 += f_pair.y * stage_fp16(wb1 + k_off);
+                }
+            }
+            dw_pairs[p] = vec2(lrelu(a0), lrelu(a1));
+        }
+        barrier();
+
+        for (uint p = 0u; p < 24u; ++p) {
+            vec2 b_pair = unpackHalf2x16(s_stage[1392u + p]);
+            float a0 = b_pair.x;
+            float a1 = b_pair.y;
+            uint row0_u32 = 240u + (p * 2u) * 24u;
+            uint row1_u32 = row0_u32 + 24u;
+            for (uint ip = 0u; ip < 24u; ++ip) {
+                vec2 x_pair = dw_pairs[ip];
+                a0 += dot(x_pair, unpackHalf2x16(s_stage[row0_u32 + ip]));
+                a1 += dot(x_pair, unpackHalf2x16(s_stage[row1_u32 + ip]));
+            }
+            vec2 skip_pair = unpackHalf2x16(s_feat[ly][lx][p]);
+            write_feat_pair(ly, lx, p, lrelu(skip_pair.x + a0), lrelu(skip_pair.y + a1));
         }
         barrier();
     }
 
-    // 3. Head 3x3: 48 -> 4 ([delta_rgb(3), delta_alpha(1)])
-    vec4 raw_out = vec4(
-        load_fp16(OFF_HEAD_B * 2u + 0u),
-        load_fp16(OFF_HEAD_B * 2u + 1u),
-        load_fp16(OFF_HEAD_B * 2u + 2u),
-        load_fp16(OFF_HEAD_B * 2u + 3u)
-    );
-    for (uint ic = 0u; ic < 48u; ++ic) {
-        uint hw_base = (OFF_HEAD_W * 2u) + ic * 9u;
+    // 3. Head 3x3: 48 -> 4 (s_stage caches all 866 u32 head weights + biases)
+    for (uint i = tid; i < 866u; i += 256u) {
+        s_stage[i] = w_packed[OFF_HEAD_W + i];
+    }
+    barrier();
+
+    vec2 hb01 = unpackHalf2x16(s_stage[864u]);
+    vec2 hb23 = unpackHalf2x16(s_stage[865u]);
+    vec4 raw_out = vec4(hb01, hb23);
+    for (uint p = 0u; p < 24u; ++p) {
+        uint hw0 = (p * 2u) * 9u;
+        uint hw1 = hw0 + 9u;
         for (int ky = -1; ky <= 1; ++ky) {
+            int ny = clamp(ly + ky, 0, 15);
             for (int kx = -1; kx <= 1; ++kx) {
+                int nx = clamp(lx + kx, 0, 15);
                 uint k_off = uint((ky + 1) * 3 + (kx + 1));
-                float v = read_feat(ly + ky, lx + kx, ic);
-                raw_out.r += v * load_fp16(hw_base + 0u * 432u + k_off);
-                raw_out.g += v * load_fp16(hw_base + 1u * 432u + k_off);
-                raw_out.b += v * load_fp16(hw_base + 2u * 432u + k_off);
-                raw_out.a += v * load_fp16(hw_base + 3u * 432u + k_off);
+                vec2 fv = unpackHalf2x16(s_feat[ny][nx][p]);
+                raw_out.r += fv.x * stage_fp16(hw0 + 0u * 432u + k_off) + fv.y * stage_fp16(hw1 + 0u * 432u + k_off);
+                raw_out.g += fv.x * stage_fp16(hw0 + 1u * 432u + k_off) + fv.y * stage_fp16(hw1 + 1u * 432u + k_off);
+                raw_out.b += fv.x * stage_fp16(hw0 + 2u * 432u + k_off) + fv.y * stage_fp16(hw1 + 2u * 432u + k_off);
+                raw_out.a += fv.x * stage_fp16(hw0 + 3u * 432u + k_off) + fv.y * stage_fp16(hw1 + 3u * 432u + k_off);
             }
         }
     }
 
-    if (!in_bounds) {
+    if ((coord.x >= int(pc.dst_size.x)) || (coord.y >= int(pc.dst_size.y))) {
         return;
     }
+
+    vec2 c_uv = (vec2(coord) + 0.5) * inv_size;
+    vec3 warped_prev = textureLod(u_WarpedPrev, c_uv, 0.0).rgb;
 
     if ((pc.flags & 1u) == 0u || hud_mask >= 0.999) {
         imageStore(u_OutRefined, coord, vec4(warped_prev, 1.0));
         return;
     }
 
-    float safe_gate = (1.0 - hud_mask) * pc.residual_scale;
-    vec4 delta = tanh(raw_out) * safe_gate;
+    float occ_gate  = 1.0 - 0.80 * flow_conf;
+    float head_gate = 0.5 + 0.5 * tanh(raw_out.a);
+    float safe_gate = (1.0 - hud_mask) * pc.residual_scale * occ_gate * head_gate;
+    vec3 delta_rgb  = tanh(raw_out.rgb) * safe_gate;
 
-    float alpha_mix = clamp(0.5 + delta.a, 0.0, 1.0);
-    vec3 fused_base = mix(warped_prev, curr_rgb, alpha_mix);
-    vec3 refined = clamp(fused_base + delta.rgb, vec3(0.0), vec3(65504.0));
+    vec3 refined = clamp(warped_prev + delta_rgb, vec3(0.0), vec3(65504.0));
     imageStore(u_OutRefined, coord, vec4(refined, 1.0));
 }

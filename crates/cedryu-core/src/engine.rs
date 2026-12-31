@@ -432,8 +432,13 @@ impl CedryuEngine {
 
         let user_refiner_enabled =
             parse_refiner_user_enabled(std::env::var("CEDRYU_MICRO_REFINER").ok().as_deref());
+        let effective_neural_mode = if std::env::var("CEDRYU_FORCE_REFINER_MODE").as_deref() == Ok("1") {
+            crate::neural::NeuralBackendMode::SubgroupFp16Fallback
+        } else {
+            caps.neural_mode
+        };
         let (neural_plan, refiner_weights) =
-            resolve_default_weights(caps.neural_mode, user_refiner_enabled);
+            resolve_default_weights(effective_neural_mode, user_refiner_enabled);
         let refiner = if let Some(ref weights) = refiner_weights {
             Some(create_refiner_resources(
                 &instance,
@@ -2110,8 +2115,8 @@ unsafe fn record_refiner_passes(
 
     let pc_7a = RefinerClassifyPushConstants {
         dst_size: [desc.dst_width, desc.dst_height],
-        conf_threshold: 0.78,
-        diff_threshold: 0.06,
+        conf_threshold: 0.65,
+        diff_threshold: 0.05,
     };
     device.cmd_push_constants(
         cmd,
