@@ -20,7 +20,7 @@ jobs:
       matrix:
         include:
           - arch_label: linux-x86_64
-            runner: ubuntu-22.04
+            runner: ubuntu-24.04
           - arch_label: linux-aarch64
             runner: ubuntu-24.04-arm
 
@@ -91,7 +91,7 @@ jobs:
   package-arch:
     name: Package Arch / SteamOS (x86_64 .pkg.tar.zst)
     needs: build
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - name: Download x86_64 tarball
         uses: actions/download-artifact@v4
@@ -172,7 +172,7 @@ jobs:
       matrix:
         include:
           - arch: x86_64
-            runner: ubuntu-22.04
+            runner: ubuntu-24.04
           - arch: aarch64
             runner: ubuntu-24.04-arm
     steps:
@@ -271,7 +271,7 @@ jobs:
     name: Publish GitHub Release
     needs: [build, package-arch, package-rpm]
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - name: Download all platform artifacts
         uses: actions/download-artifact@v4
