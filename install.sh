@@ -58,6 +58,9 @@ if [[ -d "$UI_SRC/ui" && -d "$UI_SRC/locales" ]]; then
   mkdir -p "${STAGING_PREFIX}/share/cedryu-flow/ui"
   cp -r "$UI_SRC/ui" "$UI_SRC/locales" "${STAGING_PREFIX}/share/cedryu-flow/ui/"
 fi
+if [[ -f "${SCRIPT_DIR}/assets/weights/micro_refiner_fp16.bin" ]]; then
+  install -Dm644 "${SCRIPT_DIR}/assets/weights/micro_refiner_fp16.bin"     "${STAGING_PREFIX}/share/cedryu-flow/weights/micro_refiner_fp16.bin"
+fi
 
 ICON_SVG_SRC="${SCRIPT_DIR}/assets/cedryu-flow-icon.svg"
 ICON_PNG_DIR="${SCRIPT_DIR}/assets/icons"

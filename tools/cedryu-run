@@ -17,6 +17,7 @@ CNFG_GPU="${CEDRYU_CNFG_GPU:-auto}"
 FLOW_SCALE="${CEDRYU_FLOW_SCALE:-}"
 SHARPNESS="${CEDRYU_SHARPNESS:-}"
 BYPASS="${CEDRYU_BYPASS:-0}"
+MICRO_REFINER="${CEDRYU_MICRO_REFINER:-}"
 USE_GAMESCOPE=1
 DEBUG="${CEDRYU_DEBUG_LAYER:-0}"
 PACE_ALL="${CEDRYU_PACE_ALL:-0}"
@@ -34,7 +35,9 @@ Options:
   -r, --fps N         Target output refresh rate for gamescope (e.g. 60)
       --gpu MODE      Render GPU preference: auto | nvidia | amd | intel | VID:DID (default: auto)
       --offload       Cross-GPU offload: dGPU renders game, iGPU/secondary GPU runs CNFG
+      --no-offload    Disable cross-GPU offload (overrides config.env)
       --cnfg-gpu MODE Secondary GPU for CNFG under --offload (auto | intel | amd | nvidia | VID:DID)
+      --no-refiner    Disable Pass 7B neural micro-refiner for this launch
       --scale F       Optical-flow scale 0.25-1.0 (default: 0.50)
       --flags N       Pass CEDRYU_FLAGS debug/runtime bitmask
       --pace-all      Force half-frame pacing in all present modes (default in --compositor)
@@ -65,7 +68,9 @@ while [[ $# -gt 0 ]]; do
     -r|--fps) FPS="${2:?missing FPS}"; shift 2 ;;
     --gpu) PREFER_GPU="${2:?missing GPU mode}"; shift 2 ;;
     --offload) CROSS_GPU_OFFLOAD=1; shift ;;
+    --no-offload) CROSS_GPU_OFFLOAD=0; shift ;;
     --cnfg-gpu) CNFG_GPU="${2:?missing CNFG GPU mode}"; CROSS_GPU_OFFLOAD=1; shift 2 ;;
+    --no-refiner) MICRO_REFINER=0; shift ;;
     --scale) FLOW_SCALE="${2:?missing scale}"; shift 2 ;;
     --flags) FLAGS="${2:?missing flags}"; shift 2 ;;
     --pace-all) PACE_ALL=1; shift ;;
@@ -129,6 +134,7 @@ if [[ -n "$FLAGS" ]]; then LAYER_ENV+=(CEDRYU_FLAGS="$FLAGS"); fi
 if [[ -n "$FLOW_SCALE" ]]; then LAYER_ENV+=(CEDRYU_FLOW_SCALE="$FLOW_SCALE"); fi
 if [[ -n "$SHARPNESS" ]]; then LAYER_ENV+=(CEDRYU_SHARPNESS="$SHARPNESS"); fi
 if [[ "$BYPASS" -eq 1 ]]; then LAYER_ENV+=(CEDRYU_BYPASS=1); fi
+if [[ -n "$MICRO_REFINER" ]]; then LAYER_ENV+=(CEDRYU_MICRO_REFINER="$MICRO_REFINER"); fi
 
 CNFG_GPU_ID=""
 if [[ "$CROSS_GPU_OFFLOAD" -eq 1 && "$GPU_COUNT" -gt 1 && -n "$GPU_ID" ]]; then

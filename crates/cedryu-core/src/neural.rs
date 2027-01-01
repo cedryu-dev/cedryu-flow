@@ -10,6 +10,10 @@ pub const MICRO_REFINER_FP16_BYTES: usize = MICRO_REFINER_PARAM_COUNT * 2; // 29
 pub const MICRO_REFINER_MAX_BYTES: usize = 100_000;
 pub const MICRO_REFINER_SSBO_WORDS: usize = MICRO_REFINER_FP16_BYTES / 4;  // 7,298 u32 words
 pub const DEFAULT_REFINER_WEIGHTS_REL_PATH: &str = "assets/weights/micro_refiner_fp16.bin";
+const EMBEDDED_REFINER_WEIGHTS: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/weights/micro_refiner_fp16.bin"
+));
 pub const INDIRECT_DISPATCH_HEADER_BYTES: u64 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +143,28 @@ pub fn parse_refiner_user_enabled(env_val: Option<&str>) -> bool {
         || v.eq_ignore_ascii_case("no"))
 }
 
+pub fn select_neural_mode_with_offload(
+    profile: EngineProfile,
+    has_coop_matrix: bool,
+    has_fast_fp16: bool,
+    cross_gpu_offload: bool,
+    vram_available_mb: u64,
+) -> NeuralBackendMode {
+    let base = select_neural_mode(profile, has_coop_matrix, has_fast_fp16);
+    if base != NeuralBackendMode::DisabledZeroCost {
+        return base;
+    }
+    if cross_gpu_offload && has_fast_fp16 && vram_available_mb >= 512 {
+        if has_coop_matrix {
+            NeuralBackendMode::CooperativeMatrixKhr
+        } else {
+            NeuralBackendMode::SubgroupFp16Fallback
+        }
+    } else {
+        NeuralBackendMode::DisabledZeroCost
+    }
+}
+
 pub fn resolve_default_weights(
     mode: NeuralBackendMode,
     requested_by_user: bool,
@@ -157,19 +183,28 @@ pub fn resolve_default_weights(
             None
         }
         None => {
-            let cwd_path = Path::new(DEFAULT_REFINER_WEIGHTS_REL_PATH);
-            if cwd_path.exists() {
-                MicroRefinerWeights::load_from_file(cwd_path).ok()
-            } else {
-                let ws_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../")
-                    .join(DEFAULT_REFINER_WEIGHTS_REL_PATH);
-                if ws_path.exists() {
-                    MicroRefinerWeights::load_from_file(&ws_path).ok()
-                } else {
-                    None
-                }
+            let mut candidates = vec![
+                std::path::PathBuf::from(DEFAULT_REFINER_WEIGHTS_REL_PATH),
+                std::path::PathBuf::from("/usr/share/cedryu-flow/weights/micro_refiner_fp16.bin"),
+                std::path::PathBuf::from("/usr/local/share/cedryu-flow/weights/micro_refiner_fp16.bin"),
+            ];
+            if let Some(home) = std::env::var_os("HOME") {
+                candidates.push(
+                    std::path::PathBuf::from(home)
+                        .join(".local/share/cedryu-flow/weights/micro_refiner_fp16.bin"),
+                );
             }
+            candidates.push(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../")
+                    .join(DEFAULT_REFINER_WEIGHTS_REL_PATH),
+            );
+
+            candidates
+                .into_iter()
+                .find(|p| p.exists())
+                .and_then(|p| MicroRefinerWeights::load_from_file(&p).ok())
+                .or_else(|| MicroRefinerWeights::from_fp16_bytes(EMBEDDED_REFINER_WEIGHTS).ok())
         }
     };
 
@@ -199,6 +234,19 @@ mod tests {
             select_neural_mode(EngineProfile::DeepQuality, false, true),
             NeuralBackendMode::SubgroupFp16Fallback
         );
+        assert_eq!(
+            select_neural_mode_with_offload(EngineProfile::IntelXeLowGrf, false, true, false, 3795),
+            NeuralBackendMode::DisabledZeroCost
+        );
+        assert_eq!(
+            select_neural_mode_with_offload(EngineProfile::IntelXeLowGrf, false, true, true, 3795),
+            NeuralBackendMode::SubgroupFp16Fallback
+        );
+        assert_eq!(
+            select_neural_mode_with_offload(EngineProfile::IntelXeLowGrf, false, true, true, 256),
+            NeuralBackendMode::DisabledZeroCost
+        );
+        assert!(MicroRefinerWeights::from_fp16_bytes(EMBEDDED_REFINER_WEIGHTS).is_ok());
     }
 
     #[test]

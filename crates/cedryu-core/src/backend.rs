@@ -227,15 +227,28 @@ pub fn select_backend_with_extent(
         use_ofa_input: false,
         history_format,
         flow_scale,
-        engine_caps,
-        has_memory_budget_ext,
-        vram_budget_mb,
-        vram_available_mb,
-        neural_mode: crate::neural::select_neural_mode(
+        neural_mode: crate::neural::select_neural_mode_with_offload(
             engine_caps.profile,
             has_coop_matrix,
             has_fast_fp16,
+            std::env::var("CEDRYU_CROSS_GPU_OFFLOAD").as_deref() == Ok("1"),
+            vram_available_mb,
         ),
+        engine_caps: crate::hardware_probe::EngineCapabilities {
+            private_vram_cap_mb: if std::env::var("CEDRYU_CROSS_GPU_OFFLOAD").as_deref() == Ok("1")
+                && has_fast_fp16
+                && vram_available_mb >= 512
+                && engine_caps.private_vram_cap_mb < 48
+            {
+                48
+            } else {
+                engine_caps.private_vram_cap_mb
+            },
+            ..engine_caps
+        },
+        has_memory_budget_ext,
+        vram_budget_mb,
+        vram_available_mb,
     }
 }
 
