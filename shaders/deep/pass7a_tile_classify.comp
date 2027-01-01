@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // CNFG Pass 7A: 16x16 Tile Classifier & VkDispatchIndirectCommand builder for Sparse Micro-Refiner.
-// Only tiles with genuine disocclusion uncertainty (low flow confidence AND visible delta) trigger Pass 7B.
+// Records all uncertain tiles deterministically; Pass 7B applies uniform overflow fading/bypass
+// so turning/drifting never triggers random workgroup-arrival flickering or partial-frame seams.
 #version 460
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
@@ -17,7 +18,6 @@ layout(set = 0, binding = 2) uniform sampler2D u_FlowConf;   // rg = flow_xy, b 
 layout(set = 0, binding = 3) uniform sampler2D u_HudMask;    // r = static HUD mask in [0, 1]
 layout(set = 0, binding = 4) writeonly uniform image2D u_OutRefined;
 
-// Matches VkDispatchIndirectCommand { uint x; uint y; uint z; } + pad + packed tile coords
 layout(std430, set = 0, binding = 6) buffer ActiveTileIndirectSSBO {
     uint indirect_x;
     uint indirect_y;
@@ -50,14 +50,13 @@ void main() {
         vec3 d = abs(curr_rgb - warped_prev);
         float max_diff = max(d.r, max(d.g, d.b));
 
-        // Require BOTH low flow confidence (disocclusion/shear) AND non-flat photometric delta
         if (hud < 0.90 && conf < pc.conf_threshold && max_diff > pc.diff_threshold) {
             atomicAdd(s_uncertain_cnt, 1u);
         }
     }
     barrier();
 
-    // Require at least 8 uncertain pixels (3.1% of 16x16 tile) to avoid single-pixel noise dispatch
+    // Require at least 8 uncertain pixels (3.1% of 16x16 tile) to filter isolated noise
     if (s_uncertain_cnt < 8u) {
         if (in_bounds) {
             imageStore(u_OutRefined, coord, vec4(warped_prev, 1.0));
