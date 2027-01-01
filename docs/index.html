@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cedryu Flow v0.3.2 — Open-Source Vulkan Frame Generation</title>
+  <meta name="description" content="Apache-2.0 2x Vulkan optical-flow frame generation for low-VRAM GPUs, dual-GPU laptops, SteamOS, Arch, Fedora, and Bazzite." />
+  <style>
+    :root {
+      --bg: #070b14;
+      --card: rgba(16, 24, 42, 0.72);
+      --border: rgba(148, 163, 184, 0.16);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent2: #10b981;
+      --warn: #f59e0b;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      color: var(--text);
+      background:
+        radial-gradient(900px 500px at 15% 0%, rgba(56, 189, 248, 0.16), transparent 60%),
+        radial-gradient(700px 450px at 85% 10%, rgba(16, 185, 129, 0.13), transparent 55%),
+        var(--bg);
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 32px 20px 64px; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      padding-bottom: 28px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 1.15rem; }
+    .pill {
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.16);
+      color: #6ee7b7;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+    }
+    .nav-links { display: flex; gap: 14px; flex-wrap: wrap; }
+    .nav-links a { color: var(--muted); text-decoration: none; font-size: 0.92rem; }
+    .nav-links a:hover { color: var(--text); }
+    .hero { padding: 36px 0 32px; }
+    h1 { font-size: clamp(2rem, 5vw, 3.1rem); line-height: 1.15; margin: 0 0 14px; letter-spacing: -0.02em; }
+    .hero p { max-width: 680px; color: var(--muted); font-size: 1.06rem; margin: 0 0 24px; }
+    .cta { display: flex; gap: 12px; flex-wrap: wrap; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 11px 18px; border-radius: 10px; text-decoration: none;
+      font-weight: 600; font-size: 0.94rem; transition: transform .15s, background .15s;
+    }
+    .btn:hover { transform: translateY(-1px); }
+    .btn-primary { background: linear-gradient(135deg, #0ea5e9, #10b981); color: #04101d; }
+    .btn-ghost { background: var(--card); color: var(--text); border: 1px solid var(--border); }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 14px;
+      margin: 28px 0;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+      backdrop-filter: blur(12px);
+    }
+    .stat-k { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+    .stat-v { font-size: 1.45rem; font-weight: 700; margin-top: 4px; color: #f8fafc; }
+    .stat-s { font-size: 0.84rem; color: var(--muted); margin-top: 2px; }
+    h2 { font-size: 1.35rem; margin: 38px 0 14px; }
+    .notice {
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(245, 158, 11, 0.32);
+      color: #fde68a;
+      border-radius: 12px;
+      padding: 12px 16px;
+      font-size: 0.9rem;
+      margin-bottom: 18px;
+    }
+    .dl-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 14px;
+    }
+    .dl-card h3 { margin: 0 0 6px; font-size: 1.02rem; }
+    .dl-card p { margin: 0 0 12px; color: var(--muted); font-size: 0.88rem; }
+    .dl-links { display: flex; flex-wrap: wrap; gap: 8px; }
+    .dl-links a {
+      font-family: var(--mono); font-size: 0.8rem;
+      padding: 6px 10px; border-radius: 8px;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      color: #bae6fd; text-decoration: none;
+    }
+    .dl-links a:hover { background: rgba(56, 189, 248, 0.24); }
+    pre {
+      background: rgba(2, 6, 23, 0.86);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 0.85rem;
+      color: #e2e8f0;
+      margin: 10px 0 0;
+    }
+    .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+    .tab {
+      background: var(--card); color: var(--muted);
+      border: 1px solid var(--border); border-radius: 8px;
+      padding: 6px 12px; cursor: pointer; font-size: 0.88rem; font-weight: 600;
+    }
+    .tab.active { color: #04101d; background: var(--accent); border-color: var(--accent); }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+    footer {
+      margin-top: 48px; padding-top: 20px; border-top: 1px solid var(--border);
+      color: var(--muted); font-size: 0.86rem;
+      display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+    }
+    footer a { color: #bae6fd; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <span>Cedryu Flow</span>
+        <span class="pill">v0.3.2</span>
+      </div>
+      <nav class="nav-links">
+        <a href="#downloads">下載</a>
+        <a href="#install">安裝指令</a>
+        <a href="https://github.com/cedryu-dev/cedryu-flow/blob/main/README.md">README</a>
+        <a href="https://github.com/cedryu-dev/cedryu-flow">GitHub</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <h1>開源低顯存 Vulkan 2× 補幀層</h1>
+      <p>
+        純 <strong>Apache-2.0</strong> 授權的 Rust Vulkan 隱式層，無需擷取專有 DLL。支援桌面 Gamescope 零注入隔離、雙卡 DMA-BUF Offload（dGPU → iGPU），並內嵌 <strong>28.51 KiB</strong> 真實 Stage 3 蒸餾 FP16 神經微修補權重，開箱即用。
+      </p>
+      <div class="cta">
+        <a class="btn btn-primary" href="#downloads">下載 v0.3.2</a>
+        <a class="btn btn-ghost" href="https://github.com/cedryu-dev/cedryu-flow/releases/tag/v0.3.2">查看 GitHub Release</a>
+        <a class="btn btn-ghost" href="https://github.com/cedryu-dev/cedryu-flow/blob/main/docs/CNFG_SPEC.md">CNFG 技術規格</a>
+      </div>
+    </section>
+
+    <section class="stats">
+      <div class="card">
+        <div class="stat-k">720p 顯存佔用</div>
+        <div class="stat-v">18.18 / 25.59 MB</div>
+        <div class="stat-s">Stage 1–3 / 含 Pass 7B 微修補</div>
+      </div>
+      <div class="card">
+        <div class="stat-k">Pass 7B 遮擋增益</div>
+        <div class="stat-v">+0.35 dB</div>
+        <div class="stat-s">真實 Vulkan Stage 3 殘差蒸餾</div>
+      </div>
+      <div class="card">
+        <div class="stat-k">內嵌模型權重</div>
+        <div class="stat-v">28.51 KiB</div>
+        <div class="stat-s">14,596 參數 FP16 · 零手動路徑</div>
+      </div>
+      <div class="card">
+        <div class="stat-k">雙卡 Offload 預算</div>
+        <div class="stat-v">48 MB 自動解鎖</div>
+        <div class="stat-s">副卡具快速 FP16 且 ≥ 512 MB 可用顯存</div>
+      </div>
+    </section>
+
+    <h2 id="downloads">下載 v0.3.2 發行版</h2>
+    <div class="notice">
+      <strong>相容性提示：</strong>官方預編二進位檔建置於 Ubuntu 24.04，需 <strong>glibc 2.39+</strong>（相容 SteamOS、Arch、Fedora、Bazzite、Ubuntu 24.04+）。Ubuntu 22.04 或 Debian 12 請從原始碼執行 <code>./install.sh</code> 建置。
+    </div>
+
+    <div class="dl-grid">
+      <div class="card dl-card">
+        <h3>SteamOS / 通用壓縮包</h3>
+        <p>裝進 <code>~/.local</code>，不更動唯讀系統區，系統更新後保留。</p>
+        <div class="dl-links">
+          <a href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow-0.3.2-linux-x86_64.tar.gz">x86_64 .tar.gz</a>
+          <a href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow-0.3.2-linux-aarch64.tar.gz">aarch64 .tar.gz</a>
+        </div>
+      </div>
+      <div class="card dl-card">
+        <h3>Debian / Ubuntu 24.04+</h3>
+        <p>系統層級 <code>.deb</code> 套件，含控制面板 <code>cedryud</code> 與預設權重。</p>
+        <div class="dl-links">
+          <a href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow_0.3.2_amd64.deb">amd64 .deb</a>
+          <a href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow_0.3.2_arm64.deb">arm64 .deb</a>
+        </div>
+      </div>
+      <div class="card dl-card">
+        <h3>Arch / CachyOS / EndeavourOS</h3>
+        <p>標準 pacman 預編套件（<code>x86_64</code>）。</p>
+        <div class="dl-links">
+          <a href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow-0.3.2-1-x86_64.pkg.tar.zst">x86_64 .pkg.tar.zst</a>
+        </div>
+      </div>
+      <div class="card dl-card">
+        <h3>Fedora / Nobara / Bazzite</h3>
+        <p>支援 <code>dnf</code> 與 <code>rpm-ostree</code> 疊加安裝，請至 Release 頁面下載對應 Fedora 版本檔名。</p>
+        <div class="dl-links">
+          <a href="https://github.com/cedryu-dev/cedryu-flow/releases/tag/v0.3.2">前往下載 .rpm (x86_64 / aarch64)</a>
+          <a href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/SHA256SUMS.txt">SHA256SUMS.txt</a>
+        </div>
+      </div>
+    </div>
+
+    <h2 id="install">快速安裝與啟動</h2>
+    <div class="tabs" role="tablist">
+      <button class="tab active" type="button" data-tab="steamos">SteamOS</button>
+      <button class="tab" type="button" data-tab="bazzite">Bazzite / Fedora</button>
+      <button class="tab" type="button" data-tab="arch">Arch Linux</button>
+      <button class="tab" type="button" data-tab="deb">Ubuntu / Debian</button>
+    </div>
+
+    <div class="tab-panel active" id="tab-steamos">
+      <pre>tar -xzf cedryu-flow-0.3.2-linux-x86_64.tar.gz
+cd cedryu-flow-0.3.2-linux-x86_64
+./install.sh --prefix "$HOME/.local" --skip-build
+
+# Steam 遊戲模式啟動選項（避免雙層巢狀 gamescope）：
+/home/deck/.local/bin/cedryu-run --no-gamescope -- %command%</pre>
+    </div>
+    <div class="tab-panel" id="tab-bazzite">
+      <pre># Bazzite（Atomic / 唯讀系統，更新保留）
+rpm-ostree install ./cedryu-flow-0.3.2-1.*.x86_64.rpm
+systemctl reboot
+
+# Fedora / Nobara Workstation
+sudo dnf install ./cedryu-flow-0.3.2-1.*.x86_64.rpm</pre>
+    </div>
+    <div class="tab-panel" id="tab-arch">
+      <pre>sudo pacman -U ./cedryu-flow-0.3.2-1-x86_64.pkg.tar.zst
+
+# 雙卡筆電 Offload 範例（設定可存入 ~/.config/cedryu-flow/config.env 或 cedryud --app）
+cedryu-run --gpu nvidia --offload --cnfg-gpu intel --no-pacer --fps 60 -- %command%</pre>
+    </div>
+    <div class="tab-panel" id="tab-deb">
+      <pre>sudo apt install ./cedryu-flow_0.3.2_amd64.deb
+
+# 啟動玻璃質感控制中心（可調整 Offload / CNFG 副卡 / Pass 7B 微修補）
+cedryud --app</pre>
+    </div>
+
+    <footer>
+      <span>Licensed under <a href="https://github.com/cedryu-dev/cedryu-flow/blob/main/LICENSE">Apache-2.0</a> · Cedryu Flow Contributors</span>
+      <span><a href="https://github.com/cedryu-dev/cedryu-flow/releases/tag/v0.3.2">Release v0.3.2</a> · <a href="https://github.com/cedryu-dev/cedryu-flow/blob/main/DISCLAIMER.md">Disclaimer</a></span>
+    </footer>
+  </div>
+
+  <script>
+    document.querySelectorAll('.tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
+        document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+      });
+    });
+  </script>
+</body>
+</html>
