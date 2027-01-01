@@ -2,7 +2,7 @@
 # Cedryu Flow CLI launcher (gamescope-ready, single-GPU aware)
 set -euo pipefail
 
-VERSION="0.3.0"
+VERSION="0.3.1"
 CONF_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/cedryu-flow/config.env"
 if [[ -f "$CONF_FILE" ]]; then
   source "$CONF_FILE"
@@ -235,7 +235,15 @@ if [[ -n "$OUT" ]]; then
   GS_ARGS+=(-W "${OUT%x*}" -H "${OUT#*x}")
 fi
 if [[ -n "$FPS" ]]; then GS_ARGS+=(-r "$FPS"); fi
+if [[ "${CEDRYU_LOW_LATENCY:-1}" == "1" ]]; then
+  _GS_HELP="$("$GAMESCOPE_BIN" --help 2>&1 || true)"
+  if grep -qE '(^|[[:space:]])--rt([[:space:],]|$)' <<<"$_GS_HELP"; then GS_ARGS+=(--rt); fi
+  if grep -qE '(^|[[:space:]])--immediate-flips([[:space:],]|$)' <<<"$_GS_HELP"; then GS_ARGS+=(--immediate-flips); fi
+fi
 GS_ARGS+=("${GS_EXTRA[@]}")
+if [[ "$DEBUG" -eq 1 ]]; then
+  echo "[cedryu-run] Gamescope args: ${GS_ARGS[*]}" >&2
+fi
 
 if [[ "$SECURITY_TIER_FALLBACK" -eq 1 ]]; then
   HOOK_COMPOSITOR=1

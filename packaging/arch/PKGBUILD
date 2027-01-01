@@ -1,6 +1,6 @@
 # Maintainer: Cedryu Flow Contributors
 pkgname=cedryu-flow
-pkgver=0.3.0
+pkgver=0.3.1
 pkgrel=1
 pkgdesc="Low-VRAM open-source Vulkan compute frame generation layer (gamescope-ready)"
 arch=('x86_64' 'aarch64')

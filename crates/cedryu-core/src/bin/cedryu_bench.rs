@@ -288,7 +288,7 @@ fn main() {
     if cfg.dst_w == 0 { cfg.dst_w = cfg.src_w; }
     if cfg.dst_h == 0 { cfg.dst_h = cfg.src_h; }
 
-    println!("=== Cedryu Flow v0.3.0 Benchmark ({}) ===",
+    println!("=== Cedryu Flow v0.3.1 Benchmark ({}) ===",
         if external_mode { format!("External {} frames", frame_buffers.len()) } else { "Built-in Smoke".to_string() }
     );
 
