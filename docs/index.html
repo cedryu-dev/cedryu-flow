@@ -7,272 +7,954 @@
   <meta name="description" content="Apache-2.0 2x Vulkan optical-flow frame generation for low-VRAM GPUs, dual-GPU laptops, SteamOS, Arch, Fedora, and Bazzite." />
   <style>
     :root {
-      --bg: #070b14;
-      --card: rgba(16, 24, 42, 0.72);
-      --border: rgba(148, 163, 184, 0.16);
-      --text: #e2e8f0;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --accent2: #10b981;
-      --warn: #f59e0b;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+      --bg: #050811;
+      --bg-elev: rgba(13, 20, 36, 0.68);
+      --bg-strong: rgba(17, 25, 44, 0.88);
+      --line: rgba(148, 163, 184, 0.14);
+      --line-bright: rgba(148, 163, 184, 0.28);
+      --text: #f1f5f9;
+      --text-dim: #94a3b8;
+      --text-mute: #64748b;
+      --cyan: #38bdf8;
+      --emerald: #10b981;
+      --violet: #818cf8;
+      --amber: #f59e0b;
+      --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", "PingFang TC", sans-serif;
     }
+
     * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+
     body {
       margin: 0;
       font-family: var(--sans);
       color: var(--text);
+      background-color: var(--bg);
+      line-height: 1.65;
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Ambient Aurora + Subtle Grid Backdrop */
+    .backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      overflow: hidden;
       background:
-        radial-gradient(900px 500px at 15% 0%, rgba(56, 189, 248, 0.16), transparent 60%),
-        radial-gradient(700px 450px at 85% 10%, rgba(16, 185, 129, 0.13), transparent 55%),
-        var(--bg);
-      line-height: 1.6;
-      min-height: 100vh;
+        radial-gradient(1000px 600px at 12% -5%, rgba(56, 189, 248, 0.16), transparent 62%),
+        radial-gradient(900px 550px at 88% 8%, rgba(16, 185, 129, 0.13), transparent 58%),
+        radial-gradient(700px 500px at 50% 95%, rgba(129, 140, 248, 0.08), transparent 65%);
     }
-    .wrap { max-width: 1040px; margin: 0 auto; padding: 32px 20px 64px; }
-    header {
+    .grid-overlay {
+      position: absolute;
+      inset: 0;
+      background-image:
+        linear-gradient(rgba(148, 163, 184, 0.035) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(148, 163, 184, 0.035) 1px, transparent 1px);
+      background-size: 48px 48px;
+      mask-image: radial-gradient(ellipse 80% 60% at 50% 25%, #000 35%, transparent 100%);
+    }
+
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 24px 80px;
+    }
+
+    /* Floating Nav */
+    .nav-wrap {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      padding: 14px 24px 0;
+    }
+    nav {
+      max-width: 1120px;
+      margin: 0 auto;
       display: flex;
-      justify-content: space-between;
       align-items: center;
+      justify-content: space-between;
       gap: 16px;
-      padding-bottom: 28px;
+      padding: 10px 18px;
+      border-radius: 14px;
+      background: rgba(8, 13, 25, 0.72);
+      border: 1px solid var(--line);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
     }
-    .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 1.15rem; }
-    .pill {
-      font-size: 0.75rem;
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--text);
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .brand-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.25), rgba(16, 185, 129, 0.25));
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      display: grid;
+      place-items: center;
+    }
+    .ver-badge {
+      font-family: var(--mono);
+      font-size: 0.72rem;
       font-weight: 600;
-      padding: 3px 10px;
+      padding: 2px 8px;
       border-radius: 999px;
-      background: rgba(16, 185, 129, 0.16);
       color: #6ee7b7;
-      border: 1px solid rgba(16, 185, 129, 0.35);
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.32);
     }
-    .nav-links { display: flex; gap: 14px; flex-wrap: wrap; }
-    .nav-links a { color: var(--muted); text-decoration: none; font-size: 0.92rem; }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+    }
+    .nav-links a {
+      color: var(--text-dim);
+      text-decoration: none;
+      font-size: 0.9rem;
+      font-weight: 500;
+      transition: color 0.15s;
+    }
     .nav-links a:hover { color: var(--text); }
-    .hero { padding: 36px 0 32px; }
-    h1 { font-size: clamp(2rem, 5vw, 3.1rem); line-height: 1.15; margin: 0 0 14px; letter-spacing: -0.02em; }
-    .hero p { max-width: 680px; color: var(--muted); font-size: 1.06rem; margin: 0 0 24px; }
-    .cta { display: flex; gap: 12px; flex-wrap: wrap; }
+    .nav-cta {
+      padding: 6px 14px;
+      border-radius: 8px;
+      background: rgba(241, 245, 249, 0.08);
+      border: 1px solid var(--line-bright);
+      color: var(--text) !important;
+    }
+    .nav-cta:hover { background: rgba(241, 245, 249, 0.14); }
+
+    /* Hero */
+    .hero {
+      text-align: center;
+      padding: 78px 0 48px;
+      max-width: 820px;
+      margin: 0 auto;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 14px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: #bae6fd;
+      background: rgba(56, 189, 248, 0.1);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      margin-bottom: 22px;
+    }
+    .pulse-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.2);
+      animation: pulse 2.2s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.45); }
+      50% { box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); }
+    }
+    h1 {
+      font-size: clamp(2.4rem, 5.8vw, 4rem);
+      line-height: 1.08;
+      letter-spacing: -0.03em;
+      margin: 0 0 20px;
+      font-weight: 800;
+    }
+    .grad {
+      background: linear-gradient(110deg, #f8fafc 0%, #7dd3fc 45%, #34d399 95%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .hero-sub {
+      font-size: clamp(1rem, 1.8vw, 1.16rem);
+      color: var(--text-dim);
+      margin: 0 auto 32px;
+      max-width: 650px;
+    }
+    .cta-row {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
     .btn {
-      display: inline-flex; align-items: center; gap: 8px;
-      padding: 11px 18px; border-radius: 10px; text-decoration: none;
-      font-weight: 600; font-size: 0.94rem; transition: transform .15s, background .15s;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 22px;
+      border-radius: 12px;
+      font-size: 0.95rem;
+      font-weight: 600;
+      text-decoration: none;
+      transition: transform 0.16s, box-shadow 0.16s, border-color 0.16s;
     }
     .btn:hover { transform: translateY(-1px); }
-    .btn-primary { background: linear-gradient(135deg, #0ea5e9, #10b981); color: #04101d; }
-    .btn-ghost { background: var(--card); color: var(--text); border: 1px solid var(--border); }
-    .stats {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-      gap: 14px;
-      margin: 28px 0;
+    .btn-primary {
+      color: #03111c;
+      background: linear-gradient(135deg, #38bdf8, #10b981);
+      box-shadow: 0 10px 28px -8px rgba(16, 185, 129, 0.45);
     }
-    .card {
-      background: var(--card);
-      border: 1px solid var(--border);
+    .btn-secondary {
+      color: var(--text);
+      background: var(--bg-elev);
+      border: 1px solid var(--line-bright);
+    }
+    .btn-secondary:hover { border-color: rgba(148, 163, 184, 0.45); }
+
+    /* Quick Stats */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+      margin: 36px 0 64px;
+    }
+    .kpi {
+      background: var(--bg-elev);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 20px;
+      backdrop-filter: blur(12px);
+      transition: border-color 0.2s, transform 0.2s;
+    }
+    .kpi:hover {
+      border-color: var(--line-bright);
+      transform: translateY(-2px);
+    }
+    .kpi-label {
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-mute);
+      font-weight: 600;
+    }
+    .kpi-value {
+      font-size: 1.75rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      margin: 6px 0 4px;
+      font-variant-numeric: tabular-nums;
+    }
+    .kpi-note { font-size: 0.84rem; color: var(--text-dim); }
+
+    /* Section Headers */
+    .section { margin-top: 76px; }
+    .sec-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+    .sec-kicker {
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      color: var(--cyan);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 6px;
+    }
+    h2 {
+      font-size: clamp(1.5rem, 3vw, 2rem);
+      letter-spacing: -0.02em;
+      margin: 0;
+    }
+    .sec-desc {
+      color: var(--text-dim);
+      font-size: 0.95rem;
+      max-width: 520px;
+      margin: 0;
+    }
+
+    /* Pipeline Visual Card */
+    .arch-card {
+      background: linear-gradient(180deg, rgba(16, 24, 43, 0.78), rgba(9, 14, 27, 0.86));
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      padding: 28px;
+      backdrop-filter: blur(14px);
+    }
+    .pipe {
+      display: grid;
+      grid-template-columns: 1fr auto 1.1fr auto 1.35fr auto 0.9fr;
+      align-items: center;
+      gap: 10px;
+    }
+    .node {
+      background: rgba(5, 10, 22, 0.75);
+      border: 1px solid var(--line-bright);
       border-radius: 14px;
-      padding: 18px 20px;
+      padding: 16px 14px;
+    }
+    .node.accent-cyan { border-color: rgba(56, 189, 248, 0.4); box-shadow: inset 0 0 24px rgba(56, 189, 248, 0.08); }
+    .node.accent-emerald { border-color: rgba(16, 185, 129, 0.45); box-shadow: inset 0 0 24px rgba(16, 185, 129, 0.09); }
+    .node-tag {
+      font-family: var(--mono);
+      font-size: 0.7rem;
+      color: var(--text-mute);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    .node-title { font-weight: 700; font-size: 0.96rem; margin: 4px 0; }
+    .node-sub { font-size: 0.8rem; color: var(--text-dim); line-height: 1.4; }
+    .arrow {
+      display: flex;
+      align-items: center;
+      color: var(--cyan);
+      opacity: 0.85;
+    }
+
+    /* VRAM Bars */
+    .vram-compare {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      margin-top: 22px;
+      padding-top: 22px;
+      border-top: 1px solid var(--line);
+    }
+    .bar-row { margin-bottom: 12px; }
+    .bar-row:last-child { margin-bottom: 0; }
+    .bar-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.84rem;
+      margin-bottom: 6px;
+    }
+    .bar-meta code { font-family: var(--mono); color: #e2e8f0; }
+    .bar-track {
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.12);
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--cyan), var(--emerald));
+    }
+    .bar-fill.violet {
+      background: linear-gradient(90deg, var(--violet), var(--cyan));
+    }
+    .bar-fill.amber {
+      background: linear-gradient(90deg, #38bdf8, #f59e0b);
+    }
+
+    /* Feature Bento */
+    .bento {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+    }
+    .feat {
+      background: var(--bg-elev);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 22px;
       backdrop-filter: blur(12px);
     }
-    .stat-k { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
-    .stat-v { font-size: 1.45rem; font-weight: 700; margin-top: 4px; color: #f8fafc; }
-    .stat-s { font-size: 0.84rem; color: var(--muted); margin-top: 2px; }
-    h2 { font-size: 1.35rem; margin: 38px 0 14px; }
-    .notice {
-      background: rgba(245, 158, 11, 0.1);
-      border: 1px solid rgba(245, 158, 11, 0.32);
+    .feat-ico {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      margin-bottom: 14px;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      color: var(--cyan);
+    }
+    .feat h3 { margin: 0 0 6px; font-size: 1.02rem; }
+    .feat p { margin: 0; font-size: 0.88rem; color: var(--text-dim); }
+
+    /* Downloads */
+    .compat-banner {
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      padding: 14px 18px;
+      border-radius: 14px;
+      background: rgba(245, 158, 11, 0.08);
+      border: 1px solid rgba(245, 158, 11, 0.28);
       color: #fde68a;
-      border-radius: 12px;
-      padding: 12px 16px;
       font-size: 0.9rem;
-      margin-bottom: 18px;
+      margin-bottom: 20px;
     }
     .dl-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      grid-template-columns: repeat(2, 1fr);
       gap: 14px;
     }
-    .dl-card h3 { margin: 0 0 6px; font-size: 1.02rem; }
-    .dl-card p { margin: 0 0 12px; color: var(--muted); font-size: 0.88rem; }
-    .dl-links { display: flex; flex-wrap: wrap; gap: 8px; }
-    .dl-links a {
-      font-family: var(--mono); font-size: 0.8rem;
-      padding: 6px 10px; border-radius: 8px;
+    .dl-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 14px;
+      transition: border-color 0.18s;
+    }
+    .dl-card:hover { border-color: var(--line-bright); }
+    .dl-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .dl-card h3 { margin: 0; font-size: 1.06rem; }
+    .rec-pill {
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14);
+      color: #7dd3fc;
+      border: 1px solid rgba(56, 189, 248, 0.28);
+    }
+    .dl-card p { margin: 0; font-size: 0.88rem; color: var(--text-dim); }
+    .dl-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .dl-btn {
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      padding: 7px 12px;
+      border-radius: 9px;
+      text-decoration: none;
+      color: #e0f2fe;
       background: rgba(56, 189, 248, 0.12);
       border: 1px solid rgba(56, 189, 248, 0.3);
-      color: #bae6fd; text-decoration: none;
+      transition: background 0.15s, border-color 0.15s;
     }
-    .dl-links a:hover { background: rgba(56, 189, 248, 0.24); }
+    .dl-btn:hover {
+      background: rgba(56, 189, 248, 0.24);
+      border-color: rgba(56, 189, 248, 0.55);
+    }
+    .dl-btn.alt {
+      color: #cbd5e1;
+      background: rgba(148, 163, 184, 0.08);
+      border-color: var(--line-bright);
+    }
+
+    /* Install Terminal Tabs */
+    .term-card {
+      background: var(--bg-strong);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      overflow: hidden;
+    }
+    .term-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--line);
+      background: rgba(4, 8, 18, 0.55);
+    }
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+    .tab {
+      background: transparent;
+      color: var(--text-dim);
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 6px 12px;
+      cursor: pointer;
+      font-size: 0.86rem;
+      font-weight: 600;
+      transition: all 0.15s;
+    }
+    .tab:hover { color: var(--text); background: rgba(148, 163, 184, 0.08); }
+    .tab.active {
+      color: #03111c;
+      background: linear-gradient(135deg, #38bdf8, #34d399);
+    }
+    .copy-btn {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      color: var(--text-dim);
+      background: rgba(148, 163, 184, 0.08);
+      border: 1px solid var(--line-bright);
+      border-radius: 8px;
+      padding: 5px 12px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .copy-btn:hover { color: var(--text); background: rgba(148, 163, 184, 0.16); }
+    .copy-btn.ok { color: #6ee7b7; border-color: rgba(16, 185, 129, 0.5); }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
     pre {
-      background: rgba(2, 6, 23, 0.86);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 14px 16px;
+      margin: 0;
+      padding: 20px 22px;
       overflow-x: auto;
       font-family: var(--mono);
       font-size: 0.85rem;
+      line-height: 1.7;
       color: #e2e8f0;
-      margin: 10px 0 0;
     }
-    .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
-    .tab {
-      background: var(--card); color: var(--muted);
-      border: 1px solid var(--border); border-radius: 8px;
-      padding: 6px 12px; cursor: pointer; font-size: 0.88rem; font-weight: 600;
+    .c-cmt { color: #64748b; }
+    .c-cmd { color: #7dd3fc; }
+
+    /* Benchmark Table */
+    .table-wrap {
+      background: var(--bg-elev);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      overflow-x: auto;
     }
-    .tab.active { color: #04101d; background: var(--accent); border-color: var(--accent); }
-    .tab-panel { display: none; }
-    .tab-panel.active { display: block; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+      min-width: 640px;
+    }
+    th, td {
+      text-align: left;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--line);
+    }
+    th {
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-mute);
+      background: rgba(4, 8, 18, 0.45);
+    }
+    tr:last-child td { border-bottom: none; }
+    td code {
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      color: #cbd5e1;
+      background: rgba(148, 163, 184, 0.08);
+      padding: 2px 6px;
+      border-radius: 5px;
+    }
+    .ok-badge {
+      color: #6ee7b7;
+      font-weight: 600;
+      font-family: var(--mono);
+      font-size: 0.84rem;
+    }
+
     footer {
-      margin-top: 48px; padding-top: 20px; border-top: 1px solid var(--border);
-      color: var(--muted); font-size: 0.86rem;
-      display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+      margin-top: 84px;
+      padding-top: 24px;
+      border-top: 1px solid var(--line);
+      color: var(--text-mute);
+      font-size: 0.86rem;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
     }
     footer a { color: #bae6fd; text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+
+    @media (max-width: 900px) {
+      .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+      .bento { grid-template-columns: repeat(2, 1fr); }
+      .pipe { grid-template-columns: 1fr; }
+      .arrow { justify-content: center; transform: rotate(90deg); padding: 2px 0; }
+      .vram-compare { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 640px) {
+      .nav-links a:not(.nav-cta) { display: none; }
+      .kpi-grid, .bento, .dl-grid { grid-template-columns: 1fr; }
+      .hero { padding-top: 52px; }
+    }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <header>
-      <div class="brand">
+  <div class="backdrop" aria-hidden="true">
+    <div class="grid-overlay"></div>
+  </div>
+
+  <div class="nav-wrap">
+    <nav>
+      <a class="brand" href="#">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 17l6-6-6-6"/><path d="M12 19h8"/>
+          </svg>
+        </span>
         <span>Cedryu Flow</span>
-        <span class="pill">v0.3.2</span>
+        <span class="ver-badge">v0.3.2</span>
+      </a>
+      <div class="nav-links">
+        <a href="#architecture">架構</a>
+        <a href="#benchmarks">實測數據</a>
+        <a href="#install">安裝</a>
+        <a class="nav-cta" href="#downloads">下載套件</a>
       </div>
-      <nav class="nav-links">
-        <a href="#downloads">下載</a>
-        <a href="#install">安裝指令</a>
-        <a href="https://github.com/cedryu-dev/cedryu-flow/blob/main/README.md">README</a>
-        <a href="https://github.com/cedryu-dev/cedryu-flow">GitHub</a>
-      </nav>
-    </header>
+    </nav>
+  </div>
 
+  <main class="container">
     <section class="hero">
-      <h1>開源低顯存 Vulkan 2× 補幀層</h1>
-      <p>
-        純 <strong>Apache-2.0</strong> 授權的 Rust Vulkan 隱式層，無需擷取專有 DLL。支援桌面 Gamescope 零注入隔離、雙卡 DMA-BUF Offload（dGPU → iGPU），並內嵌 <strong>28.51 KiB</strong> 真實 Stage 3 蒸餾 FP16 神經微修補權重，開箱即用。
+      <div class="eyebrow">
+        <span class="pulse-dot"></span>
+        <span>Apache-2.0 · 零專有 DLL · Stage 3 蒸餾權重已內嵌</span>
+      </div>
+      <h1>專為低顯存 Linux 打造的<br /><span class="grad">Vulkan 2× 補幀引擎</span></h1>
+      <p class="hero-sub">
+        以 Rust 編寫的輕量 Vulkan 隱式層，支援桌面 Gamescope 零注入隔離、雙卡 DMA-BUF Offload（dGPU → iGPU），並開箱內建 <strong>28.51 KiB FP16</strong> 神經微修補模型。
       </p>
-      <div class="cta">
-        <a class="btn btn-primary" href="#downloads">下載 v0.3.2</a>
-        <a class="btn btn-ghost" href="https://github.com/cedryu-dev/cedryu-flow/releases/tag/v0.3.2">查看 GitHub Release</a>
-        <a class="btn btn-ghost" href="https://github.com/cedryu-dev/cedryu-flow/blob/main/docs/CNFG_SPEC.md">CNFG 技術規格</a>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="#downloads">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          下載 v0.3.2
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/cedryu-dev/cedryu-flow">GitHub 原始碼</a>
+        <a class="btn btn-secondary" href="https://github.com/cedryu-dev/cedryu-flow/releases/tag/v0.3.2">Release 頁面</a>
       </div>
     </section>
 
-    <section class="stats">
-      <div class="card">
-        <div class="stat-k">720p 顯存佔用</div>
-        <div class="stat-v">18.18 / 25.59 MB</div>
-        <div class="stat-s">Stage 1–3 / 含 Pass 7B 微修補</div>
+    <section class="kpi-grid" aria-label="Key metrics">
+      <div class="kpi">
+        <div class="kpi-label">720p 私有顯存</div>
+        <div class="kpi-value">18.18 MB</div>
+        <div class="kpi-note">含 Pass 7B 微修補僅 25.59 MB</div>
       </div>
-      <div class="card">
-        <div class="stat-k">Pass 7B 遮擋增益</div>
-        <div class="stat-v">+0.35 dB</div>
-        <div class="stat-s">真實 Vulkan Stage 3 殘差蒸餾</div>
+      <div class="kpi">
+        <div class="kpi-label">遮擋區 PSNR 增益</div>
+        <div class="kpi-value" style="color:#6ee7b7">+0.35 dB</div>
+        <div class="kpi-note">真實 Vulkan Stage 3 殘差蒸餾</div>
       </div>
-      <div class="card">
-        <div class="stat-k">內嵌模型權重</div>
-        <div class="stat-v">28.51 KiB</div>
-        <div class="stat-s">14,596 參數 FP16 · 零手動路徑</div>
+      <div class="kpi">
+        <div class="kpi-label">內嵌模型體積</div>
+        <div class="kpi-value">28.51 KiB</div>
+        <div class="kpi-note">14,596 參數 FP16 · 零手動路徑</div>
       </div>
-      <div class="card">
-        <div class="stat-k">雙卡 Offload 預算</div>
-        <div class="stat-v">48 MB 自動解鎖</div>
-        <div class="stat-s">副卡具快速 FP16 且 ≥ 512 MB 可用顯存</div>
+      <div class="kpi">
+        <div class="kpi-label">Offload 自動預算</div>
+        <div class="kpi-value">48 MB</div>
+        <div class="kpi-note">副卡具 FP16 且 ≥ 512 MB 可用顯存</div>
       </div>
     </section>
 
-    <h2 id="downloads">下載 v0.3.2 發行版</h2>
-    <div class="notice">
-      <strong>相容性提示：</strong>官方預編二進位檔建置於 Ubuntu 24.04，需 <strong>glibc 2.39+</strong>（相容 SteamOS、Arch、Fedora、Bazzite、Ubuntu 24.04+）。Ubuntu 22.04 或 Debian 12 請從原始碼執行 <code>./install.sh</code> 建置。
-    </div>
+    <section class="section" id="architecture">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Architecture</div>
+          <h2>雙卡 DMA-BUF Offload 與稀疏微修補管線</h2>
+        </div>
+        <p class="sec-desc">將補幀負載從遊戲渲染卡完全卸載至副卡，並透過 <code>vkCmdDispatchIndirect</code> 只針對低信心遮擋磚塊派發神經修補。</p>
+      </div>
 
-    <div class="dl-grid">
-      <div class="card dl-card">
-        <h3>SteamOS / 通用壓縮包</h3>
-        <p>裝進 <code>~/.local</code>，不更動唯讀系統區，系統更新後保留。</p>
-        <div class="dl-links">
-          <a href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow-0.3.2-linux-x86_64.tar.gz">x86_64 .tar.gz</a>
-          <a href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow-0.3.2-linux-aarch64.tar.gz">aarch64 .tar.gz</a>
+      <div class="arch-card">
+        <div class="pipe">
+          <div class="node">
+            <div class="node-tag">Primary GPU</div>
+            <div class="node-title">dGPU 遊戲渲染</div>
+            <div class="node-sub">MX330 / 獨顯專注產出原生幀，零計算爭搶</div>
+          </div>
+          <div class="arrow" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+          </div>
+          <div class="node accent-cyan">
+            <div class="node-tag">Zero-Copy Bridge</div>
+            <div class="node-title">DMA-BUF 跨卡交換</div>
+            <div class="node-sub">gamescope 獨立合成層，桌面預設零遊戲注入</div>
+          </div>
+          <div class="arrow" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+          </div>
+          <div class="node accent-emerald">
+            <div class="node-tag">Secondary GPU (CNFG)</div>
+            <div class="node-title">光流 Stage 1–3 + Pass 7B</div>
+            <div class="node-sub">FP16 內嵌權重殘差修補，僅處理遮擋磚塊</div>
+          </div>
+          <div class="arrow" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+          </div>
+          <div class="node">
+            <div class="node-tag">Swapchain</div>
+            <div class="node-title">2× 原生直出</div>
+            <div class="node-sub">8 / 10 / 16-bit 零 Blit Passthrough</div>
+          </div>
+        </div>
+
+        <div class="vram-compare">
+          <div>
+            <div class="bar-row">
+              <div class="bar-meta"><span>Stage 1–3 光流基底 (720p)</span><code>18.18 MB</code></div>
+              <div class="bar-track"><div class="bar-fill" style="width: 38%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta"><span>Stage 1–3 + Pass 7A/7B (720p)</span><code>25.59 MB</code></div>
+              <div class="bar-track"><div class="bar-fill violet" style="width: 53%"></div></div>
+            </div>
+          </div>
+          <div>
+            <div class="bar-row">
+              <div class="bar-meta"><span>Stage 1–3 光流基底 (1080p)</span><code>43.53 MB</code></div>
+              <div class="bar-track"><div class="bar-fill amber" style="width: 90%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta"><span>Offload 模式自動預算上限</span><code>48.00 MB</code></div>
+              <div class="bar-track"><div class="bar-fill" style="width: 100%; opacity: 0.45"></div></div>
+            </div>
+          </div>
         </div>
       </div>
-      <div class="card dl-card">
-        <h3>Debian / Ubuntu 24.04+</h3>
-        <p>系統層級 <code>.deb</code> 套件，含控制面板 <code>cedryud</code> 與預設權重。</p>
-        <div class="dl-links">
-          <a href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow_0.3.2_amd64.deb">amd64 .deb</a>
-          <a href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow_0.3.2_arm64.deb">arm64 .deb</a>
+
+      <div class="bento" style="margin-top: 16px;">
+        <div class="feat">
+          <div class="feat-ico" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+          </div>
+          <h3>多格式雲端 CI/CD</h3>
+          <p>一次發布涵蓋 <code>x86_64</code> 與 <code>aarch64</code>：自動產出 <code>.tar.gz</code>、<code>.deb</code>、Arch <code>.pkg.tar.zst</code>、Fedora/Bazzite <code>.rpm</code> 與 <code>SHA256SUMS.txt</code>。</p>
+        </div>
+        <div class="feat">
+          <div class="feat-ico" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          </div>
+          <h3>開箱即用免環境變數</h3>
+          <p><code>micro_refiner_fp16.bin</code> 直接內嵌於 <code>libcedryu_layer.so</code> 並隨套件安裝，搭配 <code>config.env</code> 一行啟動 <code>cedryu-run --fps 60 -- %command%</code>。</p>
+        </div>
+        <div class="feat">
+          <div class="feat-ico" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </div>
+          <h3>零 Electron 控制面板</h3>
+          <p>內建極光玻璃 <code>cedryud --app</code> 控制中心，支援 Steam Deck QAM 精簡視圖（<code>Alt+Q</code>）、手把導覽，與 Offload／微修補即時開關。</p>
         </div>
       </div>
-      <div class="card dl-card">
-        <h3>Arch / CachyOS / EndeavourOS</h3>
-        <p>標準 pacman 預編套件（<code>x86_64</code>）。</p>
-        <div class="dl-links">
-          <a href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow-0.3.2-1-x86_64.pkg.tar.zst">x86_64 .pkg.tar.zst</a>
+    </section>
+
+    <section class="section" id="benchmarks">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Verified Runs</div>
+          <h2>實機參考數據（1280×720, zero-blit）</h2>
+        </div>
+        <p class="sec-desc">測試平台：NVIDIA GeForce MX330 + Intel Iris Xe 雙卡筆電、<code>gamescope 3.16.20</code>、<code>FlowScale: 0.50</code>。</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>測試負載</th>
+              <th>執行模式 / 顯存</th>
+              <th>Swapchain 格式</th>
+              <th>實測結果</th>
+              <th>Fallbacks</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>vkcube</code> (16,680 幀壓測)</td>
+              <td>單卡 · <code>18.18 MB</code></td>
+              <td><code>B8G8R8A8_UNORM</code></td>
+              <td>30.0 → 60.0 FPS (FIFO)</td>
+              <td><span class="ok-badge">0</span></td>
+            </tr>
+            <tr>
+              <td><code>vkmark</code> (texture:10s)</td>
+              <td>單卡 · <code>18.18 MB</code></td>
+              <td><code>R16G16B16A16_SFLOAT</code></td>
+              <td>94.0–99.4 → 188.1–198.7 FPS (MAILBOX)</td>
+              <td><span class="ok-badge">0</span></td>
+            </tr>
+            <tr>
+              <td><code>mpv --vo=gpu-next</code></td>
+              <td>單卡 · <code>18.18 MB</code></td>
+              <td><code>A2B10G10R10_UNORM_PACK32</code></td>
+              <td>30.0 → 60.0 FPS (硬切鏡／準星測試)</td>
+              <td><span class="ok-badge">0</span></td>
+            </tr>
+            <tr>
+              <td><code>supertuxkart</code> (3D 遊戲)</td>
+              <td>Offload MX330 → Iris Xe · <code>25.59 MB</code></td>
+              <td><code>B8G8R8A8_UNORM</code></td>
+              <td>60 FPS 穩定鎖定（含 Pass 7B 神經修補）</td>
+              <td><span class="ok-badge">0</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="section" id="downloads">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Downloads</div>
+          <h2>下載 v0.3.2 發行套件</h2>
         </div>
       </div>
-      <div class="card dl-card">
-        <h3>Fedora / Nobara / Bazzite</h3>
-        <p>支援 <code>dnf</code> 與 <code>rpm-ostree</code> 疊加安裝，請至 Release 頁面下載對應 Fedora 版本檔名。</p>
-        <div class="dl-links">
-          <a href="https://github.com/cedryu-dev/cedryu-flow/releases/tag/v0.3.2">前往下載 .rpm (x86_64 / aarch64)</a>
-          <a href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/SHA256SUMS.txt">SHA256SUMS.txt</a>
+
+      <div class="compat-banner">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex:0 0 auto;margin-top:2px"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <div>
+          <strong>glibc 2.39+ 相容性提示：</strong>官方預編檔建置於 Ubuntu 24.04（相容 SteamOS、Arch、Fedora、Bazzite、Ubuntu 24.04+）。若您使用 Ubuntu 22.04 或 Debian 12，請改以原始碼執行 <code>./install.sh</code>。
         </div>
       </div>
-    </div>
 
-    <h2 id="install">快速安裝與啟動</h2>
-    <div class="tabs" role="tablist">
-      <button class="tab active" type="button" data-tab="steamos">SteamOS</button>
-      <button class="tab" type="button" data-tab="bazzite">Bazzite / Fedora</button>
-      <button class="tab" type="button" data-tab="arch">Arch Linux</button>
-      <button class="tab" type="button" data-tab="deb">Ubuntu / Debian</button>
-    </div>
+      <div class="dl-grid">
+        <div class="dl-card">
+          <div>
+            <div class="dl-top">
+              <h3>SteamOS / 通用 Tarball</h3>
+              <span class="rec-pill">Steam Deck 推薦</span>
+            </div>
+            <p style="margin-top:8px">裝進 <code>~/.local</code>，不修改唯讀系統區，SteamOS 更新後依然保留。</p>
+          </div>
+          <div class="dl-actions">
+            <a class="dl-btn" href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow-0.3.2-linux-x86_64.tar.gz">x86_64 .tar.gz</a>
+            <a class="dl-btn" href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow-0.3.2-linux-aarch64.tar.gz">aarch64 .tar.gz</a>
+          </div>
+        </div>
 
-    <div class="tab-panel active" id="tab-steamos">
-      <pre>tar -xzf cedryu-flow-0.3.2-linux-x86_64.tar.gz
-cd cedryu-flow-0.3.2-linux-x86_64
-./install.sh --prefix "$HOME/.local" --skip-build
+        <div class="dl-card">
+          <div>
+            <div class="dl-top">
+              <h3>Debian / Ubuntu 24.04+</h3>
+            </div>
+            <p style="margin-top:8px">系統層級 <code>.deb</code>，內含 <code>cedryud</code> 控制中心與系統權重。</p>
+          </div>
+          <div class="dl-actions">
+            <a class="dl-btn" href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow_0.3.2_amd64.deb">amd64 .deb</a>
+            <a class="dl-btn" href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow_0.3.2_arm64.deb">arm64 .deb</a>
+          </div>
+        </div>
 
-# Steam 遊戲模式啟動選項（避免雙層巢狀 gamescope）：
+        <div class="dl-card">
+          <div>
+            <div class="dl-top">
+              <h3>Arch / CachyOS / EndeavourOS</h3>
+            </div>
+            <p style="margin-top:8px">標準 pacman 預編套件（<code>x86_64</code>）。</p>
+          </div>
+          <div class="dl-actions">
+            <a class="dl-btn" href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow-0.3.2-1-x86_64.pkg.tar.zst">x86_64 .pkg.tar.zst</a>
+          </div>
+        </div>
+
+        <div class="dl-card">
+          <div>
+            <div class="dl-top">
+              <h3>Fedora / Nobara / Bazzite</h3>
+              <span class="rec-pill">rpm-ostree 友善</span>
+            </div>
+            <p style="margin-top:8px">支援 <code>dnf</code> 與 <code>rpm-ostree</code> 疊加安裝，點選下方前往 Release 抓對應 Fedora 版號之 <code>.rpm</code>。</p>
+          </div>
+          <div class="dl-actions">
+            <a class="dl-btn" href="https://github.com/cedryu-dev/cedryu-flow/releases/tag/v0.3.2">下載 .rpm (x86_64 / aarch64)</a>
+            <a class="dl-btn alt" href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/SHA256SUMS.txt">SHA256SUMS.txt</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="install">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Quick Start</div>
+          <h2>安裝與啟動指令</h2>
+        </div>
+      </div>
+
+      <div class="term-card">
+        <div class="term-head">
+          <div class="tabs" role="tablist">
+            <button class="tab active" type="button" data-tab="steamos">SteamOS</button>
+            <button class="tab" type="button" data-tab="bazzite">Bazzite / Fedora</button>
+            <button class="tab" type="button" data-tab="arch">Arch Linux</button>
+            <button class="tab" type="button" data-tab="deb">Ubuntu / Debian</button>
+          </div>
+          <button class="copy-btn" type="button" id="copy-cmd">複製指令</button>
+        </div>
+
+        <div class="tab-panel active" id="tab-steamos">
+          <pre><span class="c-cmd">tar -xzf cedryu-flow-0.3.2-linux-x86_64.tar.gz</span>
+<span class="c-cmd">cd cedryu-flow-0.3.2-linux-x86_64</span>
+<span class="c-cmd">./install.sh --prefix "$HOME/.local" --skip-build</span>
+
+<span class="c-cmt"># Steam 遊戲模式啟動選項（避免雙層巢狀 gamescope）：</span>
 /home/deck/.local/bin/cedryu-run --no-gamescope -- %command%</pre>
-    </div>
-    <div class="tab-panel" id="tab-bazzite">
-      <pre># Bazzite（Atomic / 唯讀系統，更新保留）
-rpm-ostree install ./cedryu-flow-0.3.2-1.*.x86_64.rpm
-systemctl reboot
+        </div>
 
-# Fedora / Nobara Workstation
-sudo dnf install ./cedryu-flow-0.3.2-1.*.x86_64.rpm</pre>
-    </div>
-    <div class="tab-panel" id="tab-arch">
-      <pre>sudo pacman -U ./cedryu-flow-0.3.2-1-x86_64.pkg.tar.zst
+        <div class="tab-panel" id="tab-bazzite">
+          <pre><span class="c-cmt"># Bazzite（Atomic 唯讀系統，更新會自動保留）</span>
+<span class="c-cmd">rpm-ostree install ./cedryu-flow-0.3.2-1.*.x86_64.rpm</span>
+<span class="c-cmd">systemctl reboot</span>
 
-# 雙卡筆電 Offload 範例（設定可存入 ~/.config/cedryu-flow/config.env 或 cedryud --app）
-cedryu-run --gpu nvidia --offload --cnfg-gpu intel --no-pacer --fps 60 -- %command%</pre>
-    </div>
-    <div class="tab-panel" id="tab-deb">
-      <pre>sudo apt install ./cedryu-flow_0.3.2_amd64.deb
+<span class="c-cmt"># Fedora / Nobara Workstation</span>
+<span class="c-cmd">sudo dnf install ./cedryu-flow-0.3.2-1.*.x86_64.rpm</span></pre>
+        </div>
 
-# 啟動玻璃質感控制中心（可調整 Offload / CNFG 副卡 / Pass 7B 微修補）
-cedryud --app</pre>
-    </div>
+        <div class="tab-panel" id="tab-arch">
+          <pre><span class="c-cmd">sudo pacman -U ./cedryu-flow-0.3.2-1-x86_64.pkg.tar.zst</span>
+
+<span class="c-cmt"># 雙卡筆電 Offload（建議存入 ~/.config/cedryu-flow/config.env 或 cedryud --app）</span>
+<span class="c-cmd">cedryu-run --gpu nvidia --offload --cnfg-gpu intel --no-pacer --fps 60 -- %command%</span></pre>
+        </div>
+
+        <div class="tab-panel" id="tab-deb">
+          <pre><span class="c-cmd">sudo apt install ./cedryu-flow_0.3.2_amd64.deb</span>
+
+<span class="c-cmt"># 啟動極光玻璃控制中心（含 Offload / CNFG 副卡 / Pass 7B 開關）</span>
+<span class="c-cmd">cedryud --app</span></pre>
+        </div>
+      </div>
+    </section>
 
     <footer>
       <span>Licensed under <a href="https://github.com/cedryu-dev/cedryu-flow/blob/main/LICENSE">Apache-2.0</a> · Cedryu Flow Contributors</span>
-      <span><a href="https://github.com/cedryu-dev/cedryu-flow/releases/tag/v0.3.2">Release v0.3.2</a> · <a href="https://github.com/cedryu-dev/cedryu-flow/blob/main/DISCLAIMER.md">Disclaimer</a></span>
+      <span>
+        <a href="https://github.com/cedryu-dev/cedryu-flow/blob/main/docs/CNFG_SPEC.md">CNFG 規格書</a> ·
+        <a href="https://github.com/cedryu-dev/cedryu-flow/blob/main/README.md">README</a> ·
+        <a href="https://github.com/cedryu-dev/cedryu-flow/blob/main/DISCLAIMER.md">免責聲明</a>
+      </span>
     </footer>
-  </div>
+  </main>
 
   <script>
-    document.querySelectorAll('.tab').forEach((btn) => {
+    const tabs = document.querySelectorAll('.tab');
+    const panels = document.querySelectorAll('.tab-panel');
+    const copyBtn = document.getElementById('copy-cmd');
+
+    tabs.forEach((btn) => {
       btn.addEventListener('click', () => {
-        document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
-        document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+        tabs.forEach((b) => b.classList.remove('active'));
+        panels.forEach((p) => p.classList.remove('active'));
         btn.classList.add('active');
         document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+        copyBtn.textContent = '複製指令';
+        copyBtn.classList.remove('ok');
       });
+    });
+
+    copyBtn.addEventListener('click', async () => {
+      const activePre = document.querySelector('.tab-panel.active pre');
+      if (!activePre) return;
+      try {
+        await navigator.clipboard.writeText(activePre.textContent.trim());
+        copyBtn.textContent = '已複製 ✓';
+        copyBtn.classList.add('ok');
+        setTimeout(() => {
+          copyBtn.textContent = '複製指令';
+          copyBtn.classList.remove('ok');
+        }, 1600);
+      } catch (_) {}
     });
   </script>
 </body>
