@@ -152,6 +152,12 @@ def lrelu_bwd(x: np.ndarray, grad_out: np.ndarray, slope: float = 0.1) -> np.nda
     return grad_out * np.where(x >= 0.0, 1.0, slope)
 
 
+def smoothstep_np(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
+    """Exact GLSL smoothstep(edge0, edge1, x) for v0.3.1 Pass 7B gate parity."""
+    t = np.clip((x - edge0) / (edge1 - edge0), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
 # ---------------------------------------------------------------------------
 # Triplet dataset builder with Lucas-Kanade flow & occlusion distillation mask
 # ---------------------------------------------------------------------------
@@ -231,7 +237,7 @@ def estimate_patch_flow_and_features(
 
 def load_training_patches(
     frames_dir: Path,
-    max_triplets: int = 96,
+    max_triplets: int = 240,
     patch_size: int = 48,
     seed: int = 42,
     stage3_dir: Path | None = None,
@@ -285,10 +291,12 @@ def load_training_patches(
         h, w, _ = im0.shape
         best_score = -1.0
         best_crop = (0, 0)
-        for _ in range(3):
+        for _ in range(8):
             y = int(rng.integers(0, max(1, h - patch_size)))
             x = int(rng.integers(0, max(1, w - patch_size)))
-            score = float(np.mean(np.abs(im1[y : y + patch_size, x : x + patch_size] - im0[y : y + patch_size, x : x + patch_size])))
+            mot = np.abs(im1[y : y + patch_size, x : x + patch_size] - im0[y : y + patch_size, x : x + patch_size])
+            # Prefer high motion-boundary variance (disocclusions) over uniform panning
+            score = float(np.mean(mot) + 0.75 * np.std(mot))
             if score > best_score:
                 best_score = score
                 best_crop = (y, x)
@@ -335,15 +343,46 @@ def train_numpy_occlusion_distilled(
     m_adam = {k: np.zeros_like(v) for k, v in params.items()}
     v_adam = {k: np.zeros_like(v) for k, v in params.items()}
 
-    # Evaluate baseline before training (eval subset)
-    eval_x = feats[:24]
-    eval_gt = targets[:24]
-    eval_w = loss_weights[:24]
+    # Strict held-out validation split (last 20%, never sampled during training)
+    n_val = max(8, n_samples // 5) if n_samples >= 20 else max(2, n_samples // 4)
+    n_train = max(1, n_samples - n_val)
+    train_x, train_gt, train_w = feats[:n_train], targets[:n_train], loss_weights[:n_train]
+    eval_x, eval_gt, eval_w = feats[n_train:], targets[n_train:], loss_weights[n_train:]
+
     base_blend = 0.5 * (eval_x[:, 0:3] + eval_x[:, 3:6])
     init_mse = float(np.mean((eval_x[:, 0:3] - eval_gt) ** 2))
     blend_mse = float(np.mean((base_blend - eval_gt) ** 2))
 
-    def forward_and_grad(bx: np.ndarray, bgt: np.ndarray, bw: np.ndarray) -> tuple[float, float, dict[str, np.ndarray]]:
+    # Active occlusion mask on eval set (matches v0.3.1 Pass 7B smoothstep gate)
+    eval_conf = np.clip(eval_x[:, 8:9], 0.0, 1.0)
+    eval_diff = np.max(np.abs(eval_x[:, 3:6] - eval_x[:, 0:3]), axis=1, keepdims=True)
+    eval_occ = (1.0 - smoothstep_np(0.25, 0.65, eval_conf)) * smoothstep_np(0.04, 0.14, eval_diff)
+    eval_occ_mask = (eval_occ > 0.05) & (eval_x[:, 9:10] < 0.999)
+    if np.any(eval_occ_mask):
+        eval_occ_3 = np.broadcast_to(eval_occ_mask, eval_gt.shape)
+        init_occ_mse = float(np.mean((eval_x[:, 0:3][eval_occ_3] - eval_gt[eval_occ_3]) ** 2))
+    else:
+        eval_occ_3 = None
+        init_occ_mse = init_mse
+
+    def augment_batch(bx: np.ndarray, bgt: np.ndarray, bw: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        bx_a, bgt_a, bw_a = bx.copy(), bgt.copy(), bw.copy()
+        for bi in range(bx_a.shape[0]):
+            if rng.random() < 0.5:
+                bx_a[bi] = bx_a[bi, :, :, ::-1]
+                bx_a[bi, 6] = -bx_a[bi, 6]  # flip flow_x sign
+                bgt_a[bi] = bgt_a[bi, :, :, ::-1]
+                bw_a[bi] = bw_a[bi, :, :, ::-1]
+            if rng.random() < 0.5:
+                bx_a[bi] = bx_a[bi, :, ::-1, :]
+                bx_a[bi, 7] = -bx_a[bi, 7]  # flip flow_y sign
+                bgt_a[bi] = bgt_a[bi, :, ::-1, :]
+                bw_a[bi] = bw_a[bi, :, ::-1, :]
+        return bx_a, bgt_a, bw_a
+
+    def forward_and_grad(
+        bx: np.ndarray, bgt: np.ndarray, bw: np.ndarray, need_grad: bool = True
+    ) -> tuple[float, float, float, dict[str, np.ndarray]]:
         warped = bx[:, 0:3]
         curr = bx[:, 3:6]
         hud = np.clip(bx[:, 9:10], 0.0, 1.0)
@@ -359,13 +398,19 @@ def train_numpy_occlusion_distilled(
             dw_act = lrelu_fwd(dw_pre)
             pw_out = pwconv1x1_forward(dw_act, params[f"blocks.{i}.pw.weight"], params[f"blocks.{i}.pw.bias"])
             h = hin + pw_out
-            cache.append((hin, dw_pre, dw_act))
+            if need_grad:
+                cache.append((hin, dw_pre, dw_act))
 
         raw = conv3x3_forward(h, params["head.weight"], params["head.bias"])
         th_rgb = np.tanh(raw[:, 0:3])
         th_a = np.tanh(raw[:, 3:4])
+
+        # v0.3.1 Pass 7B continuous smoothstep gate parity
         flow_conf = np.clip(bx[:, 8:9], 0.0, 1.0)
-        occ_gate = 1.0 - 0.80 * flow_conf
+        self_diff = np.max(np.abs(curr - warped), axis=1, keepdims=True)
+        conf_gate = 1.0 - smoothstep_np(0.25, 0.65, flow_conf)
+        diff_gate = smoothstep_np(0.04, 0.14, self_diff)
+        occ_gate = conf_gate * diff_gate
         head_gate = 0.5 + 0.5 * th_a
         safe_gate = gate * 0.25 * occ_gate * head_gate
 
@@ -375,17 +420,60 @@ def train_numpy_occlusion_distilled(
         diff = pred_rgb - bgt
         eps = 1e-3
         charb = np.sqrt(diff * diff + eps * eps)
-        loss = float(np.mean(bw * charb))
-        mse = float(np.mean(diff * diff))
+        photo_loss = float(np.mean(bw * charb))
 
-        # Backprop through Charbonnier + pure residual gate (matches Pass 7B shader)
-        inv_n = 1.0 / float(diff.size)
-        d_pred = bw * (diff / charb) * inv_n * (hud < 0.999).astype(np.float32)
+        # Spatial edge-gradient Charbonnier loss (reduces ghosting / edge blur)
+        edge_weight = 0.20
+        dx_p = pred_rgb[:, :, :, 1:] - pred_rgb[:, :, :, :-1]
+        dx_g = bgt[:, :, :, 1:] - bgt[:, :, :, :-1]
+        ddx = dx_p - dx_g
+        charb_dx = np.sqrt(ddx * ddx + eps * eps)
+        bw_x = 0.5 * (bw[:, :, :, 1:] + bw[:, :, :, :-1])
+
+        dy_p = pred_rgb[:, :, 1:, :] - pred_rgb[:, :, :-1, :]
+        dy_g = bgt[:, :, 1:, :] - bgt[:, :, :-1, :]
+        ddy = dy_p - dy_g
+        charb_dy = np.sqrt(ddy * ddy + eps * eps)
+        bw_y = 0.5 * (bw[:, :, 1:, :] + bw[:, :, :-1, :])
+
+        edge_loss = 0.5 * (float(np.mean(bw_x * charb_dx)) + float(np.mean(bw_y * charb_dy)))
+
+        # Head-gate sparsity penalty on already-clean baseline pixels
+        reg_weight = 0.005
+        base_err = np.max(np.abs(warped - bgt), axis=1, keepdims=True)
+        clean_mask = (base_err < 0.015).astype(np.float32) * gate
+        reg_loss = float(np.mean(clean_mask * head_gate))
+
+        loss = photo_loss + edge_weight * edge_loss + reg_weight * reg_loss
+        mse = float(np.mean(diff * diff))
+        occ_m = (occ_gate > 0.05) & (hud < 0.999)
+        if np.any(occ_m):
+            occ_m3 = np.broadcast_to(occ_m, diff.shape)
+            occ_mse = float(np.mean(diff[occ_m3] ** 2))
+        else:
+            occ_mse = mse
+
+        if not need_grad:
+            return loss, mse, occ_mse, {}
+
+        # Analytical backprop: Charbonnier + spatial edge gradient + head_gate sparsity
+        d_pred = bw * (diff / charb) * (1.0 / float(diff.size))
+
+        g_dx = (0.5 * edge_weight) * bw_x * (ddx / charb_dx) * (1.0 / float(ddx.size))
+        d_pred[:, :, :, 1:] += g_dx
+        d_pred[:, :, :, :-1] -= g_dx
+
+        g_dy = (0.5 * edge_weight) * bw_y * (ddy / charb_dy) * (1.0 / float(ddy.size))
+        d_pred[:, :, 1:, :] += g_dy
+        d_pred[:, :, :-1, :] -= g_dy
+
+        d_pred *= (hud < 0.999).astype(np.float32)
 
         d_th_rgb = d_pred * safe_gate
         d_raw_rgb = d_th_rgb * (1.0 - th_rgb * th_rgb)
 
         d_head_gate = np.sum(d_pred * th_rgb * gate * 0.25 * occ_gate, axis=1, keepdims=True)
+        d_head_gate += reg_weight * clean_mask * (1.0 / float(head_gate.size))
         d_th_a = d_head_gate * 0.5
         d_raw_a = d_th_a * (1.0 - th_a * th_a)
         d_raw = np.concatenate([d_raw_rgb, d_raw_a], axis=1)
@@ -405,32 +493,58 @@ def train_numpy_occlusion_distilled(
 
         d_s_pre = lrelu_bwd(s_pre, dh)
         _, grads["stem.weight"], grads["stem.bias"] = conv3x3_backward(bx, params["stem.weight"], d_s_pre)
-        return loss, mse, grads
+        return loss, mse, occ_mse, grads
 
     first_loss = 0.0
     final_loss = 0.0
+    best_eval_occ_mse = float("inf")
+    best_eval_mse = init_mse
+    best_params = {k: v.copy() for k, v in params.items()}
+    warmup_steps = min(10, max(1, steps // 10))
+    weight_decay = 1e-4
+
     for step in range(1, steps + 1):
-        batch_idx = rng.choice(n_samples, size=min(batch_size, n_samples), replace=False)
-        loss, _, grads = forward_and_grad(feats[batch_idx], targets[batch_idx], loss_weights[batch_idx])
+        batch_idx = rng.choice(n_train, size=min(batch_size, n_train), replace=False)
+        bx, bgt, bw = augment_batch(train_x[batch_idx], train_gt[batch_idx], train_w[batch_idx])
+        loss, _, _, grads = forward_and_grad(bx, bgt, bw, need_grad=True)
         if step == 1:
             first_loss = loss
         final_loss = loss
-        cur_lr = lr * (0.5 * (1.0 + math.cos(math.pi * (step - 1) / max(1, steps))))
+
+        if step <= warmup_steps:
+            cur_lr = lr * (step / float(warmup_steps))
+        else:
+            prog = (step - warmup_steps) / float(max(1, steps - warmup_steps))
+            cur_lr = lr * (0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * prog)))
+
         for k in params:
             g = np.clip(grads[k], -1.0, 1.0)
             m_adam[k] = 0.9 * m_adam[k] + 0.1 * g
             v_adam[k] = 0.999 * v_adam[k] + 0.001 * (g * g)
             m_hat = m_adam[k] / (1.0 - 0.9**step)
             v_hat = v_adam[k] / (1.0 - 0.999**step)
+            if k.endswith(".weight"):
+                params[k] *= 1.0 - cur_lr * weight_decay
             params[k] -= cur_lr * m_hat / (np.sqrt(v_hat) + 1e-8)
 
-    _, final_eval_mse, _ = forward_and_grad(eval_x, eval_gt, eval_w)
+        if step % 15 == 0 or step == steps:
+            _, ev_mse, ev_occ_mse, _ = forward_and_grad(eval_x, eval_gt, eval_w, need_grad=False)
+            if ev_occ_mse < best_eval_occ_mse:
+                best_eval_occ_mse = ev_occ_mse
+                best_eval_mse = ev_mse
+                best_params = {k: v.copy() for k, v in params.items()}
+
+    params = best_params
     psnr_warp = 10.0 * math.log10(1.0 / max(init_mse, 1e-8))
     psnr_blend = 10.0 * math.log10(1.0 / max(blend_mse, 1e-8))
-    psnr_refined = 10.0 * math.log10(1.0 / max(final_eval_mse, 1e-8))
+    psnr_refined = 10.0 * math.log10(1.0 / max(best_eval_mse, 1e-8))
+    psnr_occ_warp = 10.0 * math.log10(1.0 / max(init_occ_mse, 1e-8))
+    psnr_occ_refined = 10.0 * math.log10(1.0 / max(best_eval_occ_mse, 1e-8))
 
     metrics = {
         "triplets_used": int(n_samples),
+        "train_samples": int(n_train),
+        "val_samples": int(n_val),
         "steps": int(steps),
         "elapsed_sec": round(time.time() - t0, 2),
         "loss_start": round(first_loss, 5),
@@ -438,6 +552,9 @@ def train_numpy_occlusion_distilled(
         "eval_psnr_warp_only_db": round(psnr_warp, 2),
         "eval_psnr_naive_blend_db": round(psnr_blend, 2),
         "eval_psnr_cnfg_refined_db": round(psnr_refined, 2),
+        "eval_psnr_occ_warp_db": round(psnr_occ_warp, 2),
+        "eval_psnr_occ_cnfg_db": round(psnr_occ_refined, 2),
+        "eval_psnr_occ_gain_db": round(psnr_occ_refined - psnr_occ_warp, 3),
     }
     return params, metrics
 
