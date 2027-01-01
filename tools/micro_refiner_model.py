@@ -168,12 +168,7 @@ def estimate_patch_flow_and_features(
     l0 = 0.299 * f0[..., 0] + 0.587 * f0[..., 1] + 0.114 * f0[..., 2]
     l1 = 0.299 * f1[..., 0] + 0.587 * f1[..., 1] + 0.114 * f1[..., 2]
 
-    # Spatial gradients & single-step regularized Lucas-Kanade optical flow (f0 -> f1)
-    gx = 0.5 * (np.roll(l0, -1, axis=1) - np.roll(l0, 1, axis=1))
-    gy = 0.5 * (np.roll(l0, -1, axis=0) - np.roll(l0, 1, axis=0))
-    gt = l1 - l0
-
-    # 3x3 box integration via rolls
+    # 2-level coarse-to-fine pyramid Lucas-Kanade optical flow (handles large AAA motion)
     def box3(a: np.ndarray) -> np.ndarray:
         s = np.zeros_like(a)
         for dy in (-1, 0, 1):
@@ -181,15 +176,43 @@ def estimate_patch_flow_and_features(
                 s += np.roll(np.roll(a, dy, axis=0), dx, axis=1)
         return s / 9.0
 
-    ixx = box3(gx * gx) + 1e-3
-    iyy = box3(gy * gy) + 1e-3
-    ixy = box3(gx * gy)
-    ixt = box3(gx * gt)
-    iyt = box3(gy * gt)
+    def lk_step(a0: np.ndarray, a1: np.ndarray, clip_val: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        gx_ = 0.5 * (np.roll(a0, -1, axis=1) - np.roll(a0, 1, axis=1))
+        gy_ = 0.5 * (np.roll(a0, -1, axis=0) - np.roll(a0, 1, axis=0))
+        gt_ = a1 - a0
+        ixx_ = box3(gx_ * gx_) + 1e-3
+        iyy_ = box3(gy_ * gy_) + 1e-3
+        ixy_ = box3(gx_ * gy_)
+        ixt_ = box3(gx_ * gt_)
+        iyt_ = box3(gy_ * gt_)
+        det_ = np.maximum(ixx_ * iyy_ - ixy_ * ixy_, 1e-5)
+        u_ = np.clip(-(iyy_ * ixt_ - ixy_ * iyt_) / det_, -clip_val, clip_val)
+        v_ = np.clip(-(ixx_ * iyt_ - ixy_ * ixt_) / det_, -clip_val, clip_val)
+        return u_, v_, gx_, gy_
 
-    det = np.maximum(ixx * iyy - ixy * ixy, 1e-5)
-    u = np.clip(-(iyy * ixt - ixy * iyt) / det, -8.0, 8.0)
-    v = np.clip(-(ixx * iyt - ixy * ixt) / det, -8.0, 8.0)
+    h_l, w_l = l0.shape
+    if h_l % 2 == 0 and w_l % 2 == 0:
+        l0_c = 0.25 * (l0[0::2, 0::2] + l0[0::2, 1::2] + l0[1::2, 0::2] + l0[1::2, 1::2])
+        l1_c = 0.25 * (l1[0::2, 0::2] + l1[0::2, 1::2] + l1[1::2, 0::2] + l1[1::2, 1::2])
+        uc, vc, _, _ = lk_step(l0_c, l1_c, 6.0)
+        u0 = np.repeat(np.repeat(uc, 2, axis=0), 2, axis=1) * 2.0
+        v0 = np.repeat(np.repeat(vc, 2, axis=0), 2, axis=1) * 2.0
+        yy_l, xx_l = np.meshgrid(np.arange(h_l, dtype=np.float32), np.arange(w_l, dtype=np.float32), indexing="ij")
+        wx_l = np.clip(xx_l + u0, 0.0, w_l - 1.001)
+        wy_l = np.clip(yy_l + v0, 0.0, h_l - 1.001)
+        x0_l, y0_l = np.floor(wx_l).astype(np.int32), np.floor(wy_l).astype(np.int32)
+        fx_l, fy_l = wx_l - x0_l, wy_l - y0_l
+        l1_w = (
+            l1[y0_l, x0_l] * (1.0 - fx_l) * (1.0 - fy_l)
+            + l1[y0_l, x0_l + 1] * fx_l * (1.0 - fy_l)
+            + l1[y0_l + 1, x0_l] * (1.0 - fx_l) * fy_l
+            + l1[y0_l + 1, x0_l + 1] * fx_l * fy_l
+        )
+        du, dv, gx, gy = lk_step(l0, l1_w, 4.0)
+        u = np.clip(u0 + du, -12.0, 12.0)
+        v = np.clip(v0 + dv, -12.0, 12.0)
+    else:
+        u, v, gx, gy = lk_step(l0, l1, 8.0)
 
     if stage3_mid is not None:
         warped_prev = stage3_mid
@@ -263,7 +286,7 @@ def load_training_patches(
             for crop_kind in range(3):
                 best_score = -1.0
                 best_crop = (0, 0)
-                trials = 5 if crop_kind < 2 else 1
+                trials = 16 if crop_kind < 2 else 2
                 for _ in range(trials):
                     y = int(rng.integers(0, max(1, h - patch_size)))
                     x = int(rng.integers(0, max(1, w - patch_size)))
@@ -378,6 +401,16 @@ def train_numpy_occlusion_distilled(
                 bx_a[bi, 7] = -bx_a[bi, 7]  # flip flow_y sign
                 bgt_a[bi] = bgt_a[bi, :, ::-1, :]
                 bw_a[bi] = bw_a[bi, :, ::-1, :]
+            # Physical color-invariant channel permutation & exposure jitter
+            if rng.random() < 0.5:
+                perm = rng.permutation(3)
+                bx_a[bi, 0:3] = bx_a[bi, perm]
+                bx_a[bi, 3:6] = bx_a[bi, 3 + perm]
+                bgt_a[bi, 0:3] = bgt_a[bi, perm]
+            if rng.random() < 0.5:
+                scale = float(rng.uniform(0.82, 1.18))
+                bx_a[bi, 0:6] = np.clip(bx_a[bi, 0:6] * scale, 0.0, 1.0)
+                bgt_a[bi, 0:3] = np.clip(bgt_a[bi, 0:3] * scale, 0.0, 1.0)
         return bx_a, bgt_a, bw_a
 
     def forward_and_grad(
