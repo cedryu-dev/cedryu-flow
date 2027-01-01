@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # CNFG (Cedryu Neural Frame Generation) 架構與安全規格書
 
-- **文件狀態**：Draft Baseline（對齊 Workspace `v0.2.2`，目標里程碑 `v0.3.0+`）
+- **文件狀態**：Baseline（對齊 Workspace `v0.3.0`）
 - **核心引擎代號**：`CNFG`（Cedryu Neural Frame Generation）
 - **Gamescope 合成管線代號**：`ScopeFlow`
 - **涵蓋模組**：`cedryu-core`、`cedryu-proxy`、`cedryu-pacer`、`cedryu-governor`、`cedryu-ipc`、`cedryud`、`shaders/deep/*`、`tools/micro_refiner_model.py`

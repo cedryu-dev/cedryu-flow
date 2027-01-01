@@ -56,13 +56,13 @@ Installs into `~/.local/` (`libcedryu_layer.so`, `cedryu-run`, `cedryu-bench`, a
 
 - **Portable tarball (SteamOS / Arch / Fedora / Ubuntu):**
   ```bash
-  tar -xzf cedryu-flow-0.2.1-linux-x86_64.tar.gz
-  cd cedryu-flow-0.2.1-linux-x86_64
+  tar -xzf cedryu-flow-0.3.0-linux-x86_64.tar.gz
+  cd cedryu-flow-0.3.0-linux-x86_64
   ./install.sh --skip-build
   ```
 - **Debian / Ubuntu / Mint `.deb`:**
   ```bash
-  sudo apt install ./cedryu-flow_0.2.1_amd64.deb
+  sudo apt install ./cedryu-flow_0.3.0_amd64.deb
   ```
 
 Uninstall with `./uninstall.sh` (or `sudo apt remove cedryu-flow`).
@@ -124,8 +124,8 @@ cedryu-run --res 1280x720 --fps 60 --debug -- \
 SteamOS uses an immutable root filesystem. Installing into `~/.local` keeps the Vulkan implicit layer intact across SteamOS updates without touching `/usr`:
 
 ```bash
-tar -xzf cedryu-flow-0.2.1-linux-x86_64.tar.gz
-cd cedryu-flow-0.2.1-linux-x86_64
+tar -xzf cedryu-flow-0.3.0-linux-x86_64.tar.gz
+cd cedryu-flow-0.3.0-linux-x86_64
 ./install.sh
 ```
 
@@ -147,7 +147,7 @@ makepkg -si
 
 ### Debian / Ubuntu (System-Wide `.deb`)
 ```bash
-sudo apt install ./cedryu-flow_0.2.1_amd64.deb
+sudo apt install ./cedryu-flow_0.3.0_amd64.deb
 ```
 *(If upgrading from a user-local `~/.local` install, run `./uninstall.sh` first so only a single `VkLayer_cedryu_flow.json` manifest is registered.)*
 
@@ -163,7 +163,7 @@ cedryu-run --res 1280x720 --fps 60 --scale 0.50 -- %command%
 
 ### Control Panel, QAM Mode & Gamepad Navigation (Source Build / Experimental)
 
-> **Note:** `cedryud` and `cedryu-ui` are currently experimental workspace crates and are **not** bundled in the minimal `v0.2.1` release archive. To try the panel commands below, build from source first (`cargo build --release --workspace`).
+> **Note:** Starting with `v0.3.0`, the Linux release tarball bundles `cedryud` and `ui-assets` (`crates/cedryu-ui`). You can also build from source with `cargo build --release --workspace`.
 - Launch the zero-Electron control panel via `cedryud --app` (or `cedryu-run --panel`), or from your desktop application menu (**Cedryu Flow**).
 - **Compact QAM Mode:** Click **QAM**, press `Alt+Q`, or open with `?mode=qam` for a Steam Deck Quick Access Menu-sized single-column layout (`<= 440px`).
 - **Native Gamepad Navigation:** Plug in any controller (browser Gamepad API) to navigate with D-Pad / Left Stick, `A` to toggle/select, `B` to back out, `LB`/`RB` to switch Simple/Expert, and `View` to toggle QAM.
