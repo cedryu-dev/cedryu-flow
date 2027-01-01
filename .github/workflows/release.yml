@@ -76,9 +76,188 @@ jobs:
             dist/*.deb
           if-no-files-found: error
 
+  package-arch:
+    name: Package Arch / SteamOS (x86_64 .pkg.tar.zst)
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download x86_64 tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: cedryu-flow-linux-x86_64
+          path: in
+
+      - name: Build .pkg.tar.zst in Arch container
+        run: |
+          mkdir -p work out
+          TAR_PATH="$(ls in/cedryu-flow-*-linux-x86_64.tar.gz | head -n1)"
+          TAR_FILE="$(basename "$TAR_PATH")"
+          TAR_NAME="${TAR_FILE%.tar.gz}"
+          VER="${TAR_NAME#cedryu-flow-}"
+          VER="${VER%-linux-x86_64}"
+          PKG_VER="${VER//-/.}"
+
+          cat <<'EOF' > work/PKGBUILD.tmpl
+          pkgname=cedryu-flow
+          pkgver=__PKGVER__
+          pkgrel=1
+          pkgdesc="Low-VRAM open-source Vulkan frame generation layer"
+          arch=('x86_64')
+          url="https://github.com/cedryu-dev/cedryu-flow"
+          license=('Apache-2.0')
+          depends=('glibc' 'vulkan-icd-loader')
+          optdepends=(
+            'gamescope: nested Wayland compositor for frame pacing and offloaded presentation'
+            'vulkan-tools: vulkaninfo diagnostics'
+          )
+          provides=('cedryu-flow')
+          conflicts=('cedryu-flow' 'cedryu-flow-git')
+          options=('!strip' '!debug')
+          source=("__TARFILE__")
+          sha256sums=('SKIP')
+
+          package() {
+            cd "${srcdir}/__TARNAME__"
+            ./install.sh --prefix /usr --destdir "${pkgdir}" --skip-build
+          }
+          EOF
+
+          sed -e "s/__PKGVER__/${PKG_VER}/g" \
+              -e "s/__TARFILE__/${TAR_FILE}/g" \
+              -e "s/__TARNAME__/${TAR_NAME}/g" \
+              work/PKGBUILD.tmpl > work/PKGBUILD
+
+          docker run --rm \
+            -e TAR_FILE="$TAR_FILE" \
+            -v "$PWD/in:/in:ro" \
+            -v "$PWD/work:/work:ro" \
+            -v "$PWD/out:/out" \
+            archlinux:base-devel \
+            bash -euo pipefail -c '
+              useradd -m builder
+              mkdir -p /build
+              cp "/in/${TAR_FILE}" /work/PKGBUILD /build/
+              chown -R builder:builder /build
+              su - builder -c "cd /build && PKGEXT=.pkg.tar.zst makepkg -f --nodeps"
+              cp /build/*.pkg.tar.zst /out/
+              chmod 644 /out/*.pkg.tar.zst
+            '
+          ls -lh out/
+
+      - name: Upload Arch package
+        uses: actions/upload-artifact@v4
+        with:
+          name: cedryu-flow-arch-x86_64
+          path: out/*.pkg.tar.zst
+          if-no-files-found: error
+
+  package-rpm:
+    name: Package Fedora / Bazzite (${{ matrix.arch }} .rpm)
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Download ${{ matrix.arch }} tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: cedryu-flow-linux-${{ matrix.arch }}
+          path: in
+
+      - name: Build .rpm in Fedora container
+        run: |
+          mkdir -p work out
+          ARCH="${{ matrix.arch }}"
+          TAR_PATH="$(ls in/cedryu-flow-*-linux-${ARCH}.tar.gz | head -n1)"
+          TAR_FILE="$(basename "$TAR_PATH")"
+          TAR_NAME="${TAR_FILE%.tar.gz}"
+          VER="${TAR_NAME#cedryu-flow-}"
+          VER="${VER%-linux-${ARCH}}"
+          PKG_VER="${VER//-/.}"
+
+          cat <<'EOF' > work/cedryu-flow.spec.tmpl
+          %global debug_package %{nil}
+          %global __os_install_post %{nil}
+          %global _build_id_links none
+
+          Name:           cedryu-flow
+          Version:        __PKGVER__
+          Release:        1%{?dist}
+          Summary:        Low-VRAM open-source Vulkan frame generation layer
+          License:        Apache-2.0
+          URL:            https://github.com/cedryu-dev/cedryu-flow
+          Source0:        __TARFILE__
+
+          AutoReq:        no
+          Requires:       bash, glibc, vulkan-loader
+          Recommends:     gamescope, vulkan-tools
+
+          %description
+          Pure Apache-2.0 Vulkan implicit layer providing 2x compute frame generation
+          with zero proprietary binary dependencies, native 8/10/16-bit swapchain
+          passthrough, gamescope integration, and dual-GPU offload support.
+
+          %prep
+          %setup -q -n __TARNAME__
+
+          %build
+          # Prebuilt binaries packaged from the release tarball
+
+          %install
+          rm -rf %{buildroot}
+          ./install.sh --prefix /usr --destdir %{buildroot} --skip-build
+
+          %files
+          %{_bindir}/cedryu-run
+          %{_bindir}/cedryu-bench
+          %{_bindir}/cedryud
+          /usr/lib/cedryu-flow
+          %{_datadir}/cedryu-flow
+          %{_datadir}/vulkan/implicit_layer.d/VkLayer_cedryu_flow.json
+          %{_datadir}/applications/cedryu-flow.desktop
+          %{_datadir}/icons/hicolor/*/apps/cedryu-flow.*
+          %{_datadir}/licenses/cedryu-flow
+          %{_datadir}/doc/cedryu-flow
+          EOF
+
+          sed -e "s/__PKGVER__/${PKG_VER}/g" \
+              -e "s/__TARFILE__/${TAR_FILE}/g" \
+              -e "s/__TARNAME__/${TAR_NAME}/g" \
+              work/cedryu-flow.spec.tmpl > work/cedryu-flow.spec
+
+          docker run --rm \
+            -e TAR_FILE="$TAR_FILE" \
+            -v "$PWD/in:/in:ro" \
+            -v "$PWD/work:/work:ro" \
+            -v "$PWD/out:/out" \
+            fedora:latest \
+            bash -euo pipefail -c '
+              dnf install -y --setopt=install_weak_deps=False rpm-build tar gzip findutils
+              mkdir -p /root/rpmbuild/{SOURCES,SPECS,RPMS,SRPMS,BUILD,BUILDROOT}
+              cp "/in/${TAR_FILE}" /root/rpmbuild/SOURCES/
+              cp /work/cedryu-flow.spec /root/rpmbuild/SPECS/
+              rpmbuild -bb /root/rpmbuild/SPECS/cedryu-flow.spec
+              cp /root/rpmbuild/RPMS/*/*.rpm /out/
+              chmod 644 /out/*.rpm
+            '
+          ls -lh out/
+
+      - name: Upload RPM package
+        uses: actions/upload-artifact@v4
+        with:
+          name: cedryu-flow-rpm-${{ matrix.arch }}
+          path: out/*.rpm
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [build, package-arch, package-rpm]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
     steps:
@@ -91,7 +270,10 @@ jobs:
       - name: Generate unified SHA256SUMS.txt
         working-directory: release-assets
         run: |
-          sha256sum *.tar.gz *.deb > SHA256SUMS.txt
+          shopt -s nullglob
+          ASSETS=(*.tar.gz *.deb *.pkg.tar.zst *.rpm)
+          ls -lh "${ASSETS[@]}"
+          sha256sum "${ASSETS[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create or update GitHub Release
@@ -100,7 +282,8 @@ jobs:
           TAG: ${{ github.ref_name }}
         working-directory: release-assets
         run: |
-          ASSETS=(*.tar.gz *.deb SHA256SUMS.txt)
+          shopt -s nullglob
+          ASSETS=(*.tar.gz *.deb *.pkg.tar.zst *.rpm SHA256SUMS.txt)
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else
