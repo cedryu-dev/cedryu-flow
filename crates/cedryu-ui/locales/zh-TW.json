@@ -41,5 +41,8 @@
   "section_telemetry": "即時遙測",
   "fps_out_label": "輸出幀率",
   "fps_src_label": "原始幀率",
-  "multiplier_tag": "2× 光流補幀"
+  "multiplier_tag": "2× 光流補幀",
+  "offload": "雙卡跨 GPU 分流 (Offload)",
+  "cnfg_gpu": "CNFG 運算副卡",
+  "micro_refiner": "Pass 7B 神經微修補"
 }

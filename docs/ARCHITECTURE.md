@@ -1,4 +1,6 @@
-# Cedryu Flow 工程架構規格說明書（Master Baseline v0.2.1）
+# Cedryu Flow 工程架構規格說明書（Master Baseline v0.2.1 + v0.3.2 演進補遺）
+
+> **版本提示**：第 1–9 章保留 `v0.2.1` 主幹架構基準；`v0.3.2` 新增之真實 Vulkan Stage 3 蒸餾、內嵌 `28.51 KiB` 權重、雙卡 Offload `48 MB` 自動解鎖與多發行版打包規範請見文末**第 10 章**與 `docs/CNFG_SPEC.md`。
 
 > 本文件整併原架構草案（第 2–8 章核心拓撲、五檔硬體分流、數學模型、同步與調步規範）與現行 `cedryu-flow` v0.2.1 實作現況。標註為 `[規劃/整併]` 的項目代表目標模組拆分或後續階段介面，現行 Workspace 已實作編譯單元為 `cedryu-core`、`cedryu-proxy`、`cedryud`。
 
@@ -374,3 +376,11 @@ layout(std430, binding = 2) buffer GlobalStatsSSBO {
   * **架構**：Depthwise Separable Residual CNN（`stem` + 3 個 `DWSepResBlock` + `head`，`hidden_ch = 48`，無 BatchNorm）。
   * **張量介面**：輸入 10 通道 `[warped_prev_rgb(3), curr_rgb(3), flow_xy(2), conf(1), hud_mask(1)]`；輸出 4 通道 `[delta_rgb(3), delta_alpha(1)]`，輸出端乘上 `tanh(raw) * 0.25 * (1 - hud_mask)` 確保靜態 HUD 區域殘差歸零。
   * **規模與 dry-run 驗證**：`14,596` 個參數，原始 FP16 權重 **`29,192 bytes`（`28.51 KiB`）**，遠低於 `100,000 bytes` 上限，已對接 `demo_out/train_frames_60fps` 共 660 張基準 PNG 影格路徑驗證通過。
+
+---
+
+## 第 10 章：v0.3.2 演進補遺（Stage 3 真實殘差蒸餾、內嵌權重與雙卡自動解鎖）
+
+- **Pass 7B 真實 Stage 3 蒸餾權重**：`assets/weights/micro_refiner_fp16.bin`（`14,596` 參數 / `29,192 bytes` FP16）改由 `tools/gen_aaa_stage3_dataset.py` 呼叫 `cedryu-bench` 產出之真實 Vulkan Stage 3 影像進行殘差蒸餾，並以 `include_bytes!` 內嵌於 `libcedryu_layer.so` 作為最終回退，同時安裝至 `<prefix>/share/cedryu-flow/weights/micro_refiner_fp16.bin`。
+- **雙卡 Offload 動態預算與模式解鎖**：`crates/cedryu-core/src/backend.rs` 與 `neural.rs` 新增 `select_neural_mode_with_offload`；於 `CEDRYU_CROSS_GPU_OFFLOAD=1`、副卡支援快速 FP16 且 `vram_available_mb >= 512` 時，自動將 `private_vram_cap_mb` 提升至 `48 MB` 並預設啟用 Pass 7A/7B（可由 `cedryu-run --no-refiner` 或 `CEDRYU_MICRO_REFINER=0` 單次關閉）。
+- **控制面板與 `config.env` 同步**：`cedryud` 與 `crates/cedryu-ui/ui/index.html` 納管 `CEDRYU_OFFLOAD`、`CEDRYU_CNFG_GPU` 與 `CEDRYU_MICRO_REFINER`，並隨雲端 CI 同步發布 `.tar.gz`、`.deb`、`.pkg.tar.zst`（Arch）與 `.rpm`（Fedora / Bazzite）。

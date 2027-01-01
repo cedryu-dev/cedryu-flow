@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="cedryu-version" content="0.3.2" />
   <title>Cedryu Flow</title>
   <link rel="stylesheet" href="styles/app.css" />
   <link rel="stylesheet" href="styles/steamos-ext.css" />
@@ -26,7 +27,7 @@
         <div>
           <div class="brand-row">
             <h1 id="t-title">Cedryu Flow</h1>
-            <span class="ver-pill" id="version-badge">v0.3.1</span>
+            <span class="ver-pill" id="version-badge">v0.3.2</span>
           </div>
           <div class="subline">
             <span class="status-pill" id="status-pill">
@@ -96,7 +97,7 @@
             <div class="stat-pill">
               <div class="row-between">
                 <span class="label" id="t-vram_mb">Private Compute VRAM</span>
-                <span class="tiny-note" id="t-vram_budget">Low-VRAM target < 64 MB</span>
+                <span class="tiny-note" id="t-vram_budget">Low-VRAM target &lt; 64 MB</span>
               </div>
               <div class="vram-row">
                 <strong class="accent-text" id="m-vram">—</strong>
@@ -209,6 +210,21 @@
           </div>
         </div>
 
+        <label class="toggle-row compact-toggle" for="in-offload">
+          <span id="t-offload">Cross-GPU Offload (dGPU → iGPU)</span>
+          <span class="ios-switch sm"><input type="checkbox" id="in-offload" /><span class="slider"></span></span>
+        </label>
+
+        <div class="field">
+          <label for="in-cnfg-gpu" id="t-cnfg_gpu">CNFG Secondary GPU</label>
+          <select id="in-cnfg-gpu">
+            <option value="auto">auto</option>
+            <option value="intel">intel</option>
+            <option value="amd">amd</option>
+            <option value="nvidia">nvidia</option>
+          </select>
+        </div>
+
         <div id="expert-controls" class="hidden expert-ctrl">
           <div class="slider-box">
             <div class="row-between">
@@ -218,6 +234,10 @@
             <input type="range" id="in-sharp" class="glass-range" min="0.00" max="1.00" step="0.05" value="0.35" />
           </div>
           <div class="toggle-grid">
+            <label class="toggle-row compact-toggle" for="in-refiner">
+              <span id="t-micro_refiner">Pass 7B Neural Micro-Refiner</span>
+              <span class="ios-switch sm"><input type="checkbox" id="in-refiner" checked /><span class="slider"></span></span>
+            </label>
             <label class="toggle-row compact-toggle" for="in-pace-all">
               <span id="t-pace_all">Force Pacing in FIFO</span>
               <span class="ios-switch sm"><input type="checkbox" id="in-pace-all" /><span class="slider"></span></span>

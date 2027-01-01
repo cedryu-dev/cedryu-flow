@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # CNFG (Cedryu Neural Frame Generation) 架構與安全規格書
 
-- **文件狀態**：Baseline（對齊 Workspace `v0.3.1`）
+- **文件狀態**：Baseline（對齊 Workspace `v0.3.2`）
 - **核心引擎代號**：`CNFG`（Cedryu Neural Frame Generation）
 - **Gamescope 合成管線代號**：`ScopeFlow`
 - **涵蓋模組**：`cedryu-core`、`cedryu-proxy`、`cedryu-pacer`、`cedryu-governor`、`cedryu-ipc`、`cedryud`、`shaders/deep/*`、`tools/micro_refiner_model.py`
@@ -133,3 +133,17 @@
 2. **Phase 5A（反作弊守護、甩槍相位與 Gamescope 深化）**：於 `cedryud` / `tools/cedryu-run` 實裝 `Tier 0` Process Guard；在 Pass 2/3 與 `cedryu-pacer` 接通純 GPU 甩槍相位偏移與連續 `alpha` 自適應刷新率調步，並更新 `CNFG` OSD／遙測欄位。
 3. **Phase 5B（Windows `Tier 0` 完整後端）**：補完 `crates/cedryu-proxy/src/win32.rs`（WGC + Shared NT Handle + DirectComposition Flip-Model MPO）、Windows 高精度 Waitable Timer 調步器與 Named Shared Memory IPC。
 4. **Phase 6（跨顯卡分流模式）**：打通 Linux DMA-BUF 與 Windows Shared NT Handle 的 `dGPU -> iGPU` 一鍵 `CNFG Offload Mode`。
+
+---
+
+## 7. v0.3.2 實作落地與多平台發布摘要
+
+1. **真實 Vulkan Stage 3 離線殘差蒸餾（`tools/gen_aaa_stage3_dataset.py` + `cedryu-bench`）**：
+   - 以免影片程序合成混搭實機貼圖之 80 組 `768×432` 3A 壓力三連圖（涵蓋 4–14 px 高速視差遮擋、1–3 px 細柵欄、反向半透明反光與靜態高對比 HUD），透過 `cedryu-bench --dump-ppm`（關閉 Pass 7）傾印真實 Vulkan Stage 3 輸出 `s3_*.ppm` 作為蒸餾基底。
+   - `tools/micro_refiner_model.py` 升級 2 層 Coarse-to-Fine 金字塔光流特徵與 RGB 通道置換／曝光擾動，維持 `14,596` 參數（`29,192 bytes` / `28.51 KiB` FP16 SSBO），於真實 Stage 3 殘差基準上取得遮擋區 **`+0.35 dB`** PSNR 增益。
+2. **零環境變數權重載入鏈（`crates/cedryu-core/src/neural.rs`）**：
+   - 搜尋順序：`CEDRYU_REFINER_WEIGHTS` 外部覆寫 → 工作目錄 `assets/weights/micro_refiner_fp16.bin` → `/usr/share/cedryu-flow/weights/` → `/usr/local/share/cedryu-flow/weights/` → `~/.local/share/cedryu-flow/weights/` → 編譯期 `include_bytes!` 內嵌權重回退。
+3. **Cross-GPU Offload 自動解鎖（`select_neural_mode_with_offload`）**：
+   - 當 `CEDRYU_CROSS_GPU_OFFLOAD=1` 且副卡具備原生快速 FP16 與 `>= 512 MB` 可用外部顯存時，自動啟用 `SubgroupFp16Fallback`（或 `CooperativeMatrixKhr`）並將 `IntelXeLowGrf` 等級之私有顯存上限由 `20 MB` 放寬至 `48 MB`（720p 實測佔用 `25.59 MB`）；單卡低顯存機型維持預設 `DisabledZeroCost`。
+4. **多架構／多發行版雲端產物（`.github/workflows/release.yml`）**：
+   - 基於 Ubuntu 24.04（`glibc 2.39+`）與容器封裝產出 `x86_64` / `aarch64` `.tar.gz`、`amd64` / `arm64` `.deb`、Arch `x86_64.pkg.tar.zst`、Fedora / Bazzite `x86_64` & `aarch64` `.rpm` 與統一 `SHA256SUMS.txt`。

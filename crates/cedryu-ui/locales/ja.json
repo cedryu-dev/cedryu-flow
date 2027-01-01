@@ -41,5 +41,8 @@
   "section_telemetry": "ライブテレメトリ",
   "fps_out_label": "出力 FPS",
   "fps_src_label": "入力 FPS",
-  "multiplier_tag": "2× オプティカルフロー"
+  "multiplier_tag": "2× オプティカルフロー",
+  "offload": "クロス GPU オフロード (dGPU → iGPU)",
+  "cnfg_gpu": "CNFG セカンダリ GPU",
+  "micro_refiner": "Pass 7B ニューラル微補正"
 }

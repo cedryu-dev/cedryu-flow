@@ -13,6 +13,9 @@ pub struct LaunchConfig {
     pub out: String,
     pub fps: String,
     pub gpu: String,
+    pub offload: bool,
+    pub cnfg_gpu: String,
+    pub micro_refiner: bool,
     pub flow_scale: f32,
     pub sharpness: f32,
     pub bypass: bool,
@@ -30,6 +33,9 @@ impl Default for LaunchConfig {
             out: String::new(),
             fps: String::new(),
             gpu: "auto".to_string(),
+            offload: false,
+            cnfg_gpu: "auto".to_string(),
+            micro_refiner: true,
             flow_scale: 0.50,
             sharpness: 0.35,
             bypass: false,
@@ -116,6 +122,13 @@ impl LaunchConfig {
         if !valid_gpu(&self.gpu) {
             return Err("invalid gpu (auto|nvidia|amd|intel|VID:DID)".to_string());
         }
+        self.cnfg_gpu = self.cnfg_gpu.trim().to_ascii_lowercase();
+        if self.cnfg_gpu.is_empty() {
+            self.cnfg_gpu = "auto".to_string();
+        }
+        if !valid_gpu(&self.cnfg_gpu) {
+            return Err("invalid gpu (auto|nvidia|amd|intel|VID:DID)".to_string());
+        }
         if !self.flow_scale.is_finite() {
             self.flow_scale = 0.50;
         }
@@ -171,6 +184,17 @@ impl LaunchConfig {
                         cfg.gpu = val.to_ascii_lowercase();
                     }
                 }
+                "CEDRYU_OFFLOAD" => cfg.offload = parse_bool01(val),
+                "CEDRYU_CNFG_GPU" => {
+                    if valid_gpu(val) {
+                        cfg.cnfg_gpu = val.to_ascii_lowercase();
+                    }
+                }
+                "CEDRYU_MICRO_REFINER" => {
+                    if !val.is_empty() {
+                        cfg.micro_refiner = parse_bool01(val);
+                    }
+                }
                 "CEDRYU_FLOW_SCALE" => {
                     if let Ok(f) = val.parse::<f32>() {
                         if f.is_finite() {
@@ -209,6 +233,9 @@ impl LaunchConfig {
              CEDRYU_OUT=\"{out}\"\n\
              CEDRYU_FPS=\"{fps}\"\n\
              CEDRYU_GPU=\"{gpu}\"\n\
+             CEDRYU_OFFLOAD=\"{offload}\"\n\
+             CEDRYU_CNFG_GPU=\"{cnfg_gpu}\"\n\
+             CEDRYU_MICRO_REFINER=\"{micro_refiner}\"\n\
              CEDRYU_FLOW_SCALE=\"{scale:.2}\"\n\
              CEDRYU_SHARPNESS=\"{sharp:.2}\"\n\
              CEDRYU_BYPASS=\"{bypass}\"\n\
@@ -221,6 +248,9 @@ impl LaunchConfig {
             out = clean.out,
             fps = clean.fps,
             gpu = clean.gpu,
+            offload = u8::from(clean.offload),
+            cnfg_gpu = clean.cnfg_gpu,
+            micro_refiner = u8::from(clean.micro_refiner),
             scale = clean.flow_scale,
             sharp = clean.sharpness,
             bypass = u8::from(clean.bypass),
@@ -262,6 +292,9 @@ mod tests {
             out: "1920x1080".to_string(),
             fps: "60".to_string(),
             gpu: "10de:1d16".to_string(),
+            offload: true,
+            cnfg_gpu: "8086:9a49".to_string(),
+            micro_refiner: true,
             flow_scale: 0.50,
             sharpness: 0.35,
             bypass: false,

@@ -41,5 +41,8 @@
   "section_telemetry": "실시간 텔레메트리",
   "fps_out_label": "출력 FPS",
   "fps_src_label": "원본 FPS",
-  "multiplier_tag": "2× 광학 흐름"
+  "multiplier_tag": "2× 광학 흐름",
+  "offload": "크로스 GPU 오프로드 (dGPU → iGPU)",
+  "cnfg_gpu": "CNFG 보조 GPU",
+  "micro_refiner": "Pass 7B 뉴럴 마이크로 리파이너"
 }

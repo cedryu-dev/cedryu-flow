@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 (() => {
   const token = document.querySelector('meta[name="cedryu-token"]')?.content || "";
-  const version = document.querySelector('meta[name="cedryu-version"]')?.content || "0.3.1";
+  const version = document.querySelector('meta[name="cedryu-version"]')?.content || "0.3.2";
   const headers = token ? { "X-Cedryu-Token": token } : {};
   let strings = {};
   let fpsHistory = [];
@@ -58,6 +58,12 @@
     if (scale !== "0.50") parts.push(`--scale ${scale}`);
     if ($("in-pace-all").checked) parts.push("--pace-all");
     if ($("in-no-pacer").checked) parts.push("--no-pacer");
+    if ($("in-offload") && $("in-offload").checked) {
+      parts.push("--offload");
+      const cg = $("in-cnfg-gpu") ? $("in-cnfg-gpu").value : "auto";
+      if (cg && cg !== "auto") parts.push("--cnfg-gpu", cg);
+    }
+    if ($("in-refiner") && !$("in-refiner").checked) parts.push("--no-refiner");
     if ($("in-barrier-v1").checked) parts.push("--barrier-v1");
     if ($("in-debug").checked) parts.push("--debug");
     parts.push("-- %command%");
@@ -182,6 +188,18 @@
     $("in-no-pacer").checked = Boolean(cfg.no_pacer);
     $("in-barrier-v1").checked = Boolean(cfg.barrier_v1);
     $("in-debug").checked = Boolean(cfg.debug);
+    if ($("in-offload")) $("in-offload").checked = Boolean(cfg.offload);
+    if ($("in-refiner")) $("in-refiner").checked = cfg.micro_refiner !== false;
+    if ($("in-cnfg-gpu")) {
+      const cg = cfg.cnfg_gpu || "auto";
+      if (![...$("in-cnfg-gpu").options].some((o) => o.value === cg)) {
+        const opt = document.createElement("option");
+        opt.value = cg;
+        opt.textContent = cg;
+        $("in-cnfg-gpu").appendChild(opt);
+      }
+      $("in-cnfg-gpu").value = cg;
+    }
     populateGpus(data.gpus, cfg.gpu || "auto");
     updateSnippet();
   }
@@ -250,7 +268,7 @@
     $("lbl-sharp").textContent = Number($("in-sharp").value).toFixed(2);
     syncSliderFill($("in-sharp"));
   });
-  ["in-res", "in-out", "in-fps", "in-gpu", "in-pace-all", "in-no-pacer", "in-barrier-v1", "in-debug"].forEach((id) => {
+  ["in-res", "in-out", "in-fps", "in-gpu", "in-offload", "in-cnfg-gpu", "in-refiner", "in-pace-all", "in-no-pacer", "in-barrier-v1", "in-debug"].forEach((id) => {
     $(id).addEventListener("change", updateSnippet);
     $(id).addEventListener("input", updateSnippet);
   });
@@ -273,6 +291,9 @@
       out: $("in-out").value.trim(),
       fps: $("in-fps").value.trim(),
       gpu: $("in-gpu").value,
+      offload: $("in-offload") ? $("in-offload").checked : false,
+      cnfg_gpu: $("in-cnfg-gpu") ? $("in-cnfg-gpu").value : "auto",
+      micro_refiner: $("in-refiner") ? $("in-refiner").checked : true,
       flow_scale: Number($("in-scale").value),
       sharpness: Number($("in-sharp").value),
       bypass: !$("in-active").checked,

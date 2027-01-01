@@ -41,5 +41,8 @@
   "section_telemetry": "Live Telemetry",
   "fps_out_label": "Output",
   "fps_src_label": "Source",
-  "multiplier_tag": "2× Optical Flow"
+  "multiplier_tag": "2× Optical Flow",
+  "offload": "Cross-GPU Offload (dGPU → iGPU)",
+  "cnfg_gpu": "CNFG Secondary GPU",
+  "micro_refiner": "Pass 7B Neural Micro-Refiner"
 }
