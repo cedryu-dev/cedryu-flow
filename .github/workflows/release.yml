@@ -37,7 +37,7 @@ jobs:
             cmake \
             libvulkan-dev \
             glslang-tools \
-            glslc \
+            spirv-tools \
             dpkg-dev \
             ca-certificates
 
@@ -66,6 +66,18 @@ jobs:
 
       - name: Package (.tar.gz + .deb)
         run: ./tools/package.sh
+
+      - name: Validate compiled SPIR-V shaders
+        run: |
+          if command -v spirv-val >/dev/null 2>&1; then
+            found=0
+            for spv in $(find target/release/build -name '*.spv' | sort); do
+              found=1
+              echo "Validating $spv"
+              spirv-val --target-env vulkan1.3 "$spv"
+            done
+            test "$found" -eq 1 || echo "No .spv files found under target/release/build"
+          fi
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
