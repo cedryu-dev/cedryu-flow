@@ -64,6 +64,7 @@ pub const CEDRYU_FLAG_SCRGB_LINEAR: u32 = 1 << 2;
 pub const CEDRYU_FLAG_MICRO_REFINER: u32 = 1 << 3;
 pub const CEDRYU_FLAG_FORCE_PASSTHROUGH: u32 = 1 << 4;
 pub const CEDRYU_FLAG_CAP_FLOW_480P: u32 = 1 << 5;
+pub const CEDRYU_FLAG_ADAPTIVE_QOS: u32 = 1 << 6;
 
 #[repr(C)]
 pub struct CedryuCreateInfo {
@@ -403,7 +404,7 @@ pub unsafe extern "C" fn cedryu_record_interpolate(
         dst_height: c.headless_height,
         alpha: if force_passthrough { 1.0 } else { inp.alpha },
         is_new_frame,
-        mode: 0,
+        mode: if (combined_flags & CEDRYU_FLAG_ADAPTIVE_QOS) != 0 { 2 } else { 0 },
         color_profile,
         paper_white_nits: 240.0,
         sharpness: 0.35,
@@ -447,7 +448,7 @@ pub unsafe extern "C" fn cedryu_get_telemetry(
         last_frame_bypassed: c.last_frame_bypassed,
         active_flow_width: flow_w,
         active_flow_height: flow_h,
-        reserved: 0,
+        reserved: (c.engine.active_qos_gear() & 0xFFFF) | (u32::from(c.engine.active_tile_cap()) << 16),
     };
     CedryuResult::Ok
 }

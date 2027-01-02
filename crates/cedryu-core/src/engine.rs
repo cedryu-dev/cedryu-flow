@@ -84,6 +84,7 @@ struct RefinerResources {
     weights_staging_buf: vk::Buffer,
     weights_staging_mem: vk::DeviceMemory,
     weights_uploaded: bool,
+    active_tile_cap: u16,
     target: Option<RefinerTarget>,
 }
 
@@ -150,6 +151,11 @@ pub struct CedryuEngine {
     gpu_ema_ms: f32,
     governor: LoadGovernor,
     qos_gear: u32,
+    adaptive_qos_env: bool,
+    base_tile_cap: u16,
+    active_tile_cap: u16,
+    debug_label_begin: Option<vk::PFN_vkCmdBeginDebugUtilsLabelEXT>,
+    debug_label_end: Option<vk::PFN_vkCmdEndDebugUtilsLabelEXT>,
 
     neural_plan: NeuralRuntimePlan,
     refiner: Option<RefinerResources>,
@@ -439,6 +445,47 @@ impl CedryuEngine {
         };
         let (neural_plan, refiner_weights) =
             resolve_default_weights(effective_neural_mode, user_refiner_enabled);
+        let adaptive_qos_env = std::env::var("CEDRYU_ADAPTIVE_QOS")
+            .ok()
+            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "on" | "ON"));
+        let is_offload = std::env::var("CEDRYU_CROSS_GPU_OFFLOAD").as_deref() == Ok("1");
+        let base_tile_cap: u16 = match caps.engine_caps.profile {
+            crate::hardware_probe::EngineProfile::SteamDeckHandheld => 48,
+            crate::hardware_probe::EngineProfile::IntelXeLowGrf
+            | crate::hardware_probe::EngineProfile::LiteFusedTinyVram => {
+                if is_offload { 128 } else { 48 }
+            }
+            _ => 160,
+        };
+        let enable_debug_markers = std::env::var("CEDRYU_DEBUG_MARKERS")
+            .ok()
+            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "on" | "ON"));
+        let (debug_label_begin, debug_label_end) = if enable_debug_markers {
+            if let Some(gdpa) = next_gdpa {
+                unsafe {
+                    let begin_raw = gdpa(device.handle(), c"vkCmdBeginDebugUtilsLabelEXT".as_ptr());
+                    let end_raw = gdpa(device.handle(), c"vkCmdEndDebugUtilsLabelEXT".as_ptr());
+                    if begin_raw.is_some() && end_raw.is_some() {
+                        (
+                            Some(std::mem::transmute::<
+                                vk::PFN_vkVoidFunction,
+                                vk::PFN_vkCmdBeginDebugUtilsLabelEXT,
+                            >(begin_raw)),
+                            Some(std::mem::transmute::<
+                                vk::PFN_vkVoidFunction,
+                                vk::PFN_vkCmdEndDebugUtilsLabelEXT,
+                            >(end_raw)),
+                        )
+                    } else {
+                        (None, None)
+                    }
+                }
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
         let refiner = if let Some(ref weights) = refiner_weights {
             Some(create_refiner_resources(
                 &instance,
@@ -483,6 +530,11 @@ impl CedryuEngine {
             gpu_ema_ms: 3.0,
             governor: LoadGovernor::new(ExecutionTier::DeepQuality),
             qos_gear: 3,
+            adaptive_qos_env,
+            base_tile_cap,
+            active_tile_cap: base_tile_cap,
+            debug_label_begin,
+            debug_label_end,
             neural_plan,
             refiner,
             res,
@@ -501,6 +553,14 @@ impl CedryuEngine {
 
     pub fn neural_plan(&self) -> NeuralRuntimePlan {
         self.neural_plan
+    }
+
+    pub fn active_qos_gear(&self) -> u32 {
+        self.qos_gear
+    }
+
+    pub fn active_tile_cap(&self) -> u16 {
+        self.active_tile_cap
     }
 
     pub fn gpu_ema_us(&self) -> u32 {
@@ -642,7 +702,9 @@ impl CedryuEngine {
                 }
             }
         }
-        self.qos_gear = if desc.mode == 2 {
+        let adaptive_active = desc.mode == 2 || self.adaptive_qos_env;
+        let budget_us = (self.ema_out_ms.clamp(4.0, 33.3) * 1000.0 * 0.65) as f64;
+        self.qos_gear = if adaptive_active {
             match self.governor.current_tier {
                 ExecutionTier::DeepQuality => 3,
                 ExecutionTier::LiteFused => 2,
@@ -651,6 +713,14 @@ impl CedryuEngine {
         } else {
             3
         };
+        self.active_tile_cap = if adaptive_active {
+            self.governor.recommend_tile_cap(budget_us, self.base_tile_cap)
+        } else {
+            0 // 0 keeps shader DEFAULT_OVERFLOW_HARD (160) for deterministic fixed-mode benchmarks
+        };
+        if let Some(ref mut r) = self.refiner {
+            r.active_tile_cap = self.active_tile_cap;
+        }
 
         let is_new_frame = desc.is_new_frame != 0;
         if is_new_frame && self.frame_index > 0 {
@@ -680,12 +750,13 @@ impl CedryuEngine {
             && ((desc.mode != 1 && effective_alpha >= 0.995)
                 || (desc.mode == 1 && effective_alpha <= 0.005));
         let fast_extrap =
-            !has_debug && (desc.mode == 1 || (desc.mode == 2 && self.qos_gear == 1));
+            !has_debug && (desc.mode == 1 || (adaptive_active && self.qos_gear == 1));
         let run_refiner = self.refiner.is_some()
             && !fast_passthrough
             && !fast_extrap
             && !has_debug
-            && self.qos_gear >= 3;
+            && self.qos_gear >= 3
+            && (!adaptive_active || self.active_tile_cap >= 12);
 
         let stage3_dst_view = if run_refiner {
             self.refiner
@@ -772,6 +843,12 @@ impl CedryuEngine {
         let dst_gy = div_ceil(desc.dst_height, 16);
 
         unsafe {
+            if let (Some(begin_fn), Some(_)) = (self.debug_label_begin, self.debug_label_end) {
+                let lbl = vk::DebugUtilsLabelEXT::default()
+                    .label_name(c"CNFG::FrameDispatch")
+                    .color([0.22, 0.74, 0.97, 1.0]);
+                begin_fn(cmd, &lbl);
+            }
             if let Some(qp) = self.query_pool {
                 self.device.cmd_reset_query_pool(cmd, qp, (slot * 2) as u32, 2);
                 self.device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, qp, (slot * 2) as u32);
@@ -1111,6 +1188,9 @@ impl CedryuEngine {
                     (slot * 2 + 1) as u32,
                 );
                 self.query_written[slot] = true;
+            }
+            if let (Some(_), Some(end_fn)) = (self.debug_label_begin, self.debug_label_end) {
+                end_fn(cmd);
             }
         }
 
@@ -1920,6 +2000,7 @@ fn create_refiner_resources(
         weights_staging_buf,
         weights_staging_mem,
         weights_uploaded: false,
+        active_tile_cap: 0,
         target,
     })
 }
@@ -2157,7 +2238,7 @@ unsafe fn record_refiner_passes(
     let pc_7b = RefinerInferPushConstants {
         dst_size: [desc.dst_width, desc.dst_height],
         residual_scale: 0.25,
-        flags: 0b11,
+        flags: 0b11 | (u32::from(refiner.active_tile_cap) << 16),
     };
     device.cmd_push_constants(
         cmd,

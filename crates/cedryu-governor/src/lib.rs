@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ExecutionTier {
@@ -78,6 +81,126 @@ impl LoadGovernor {
 
         self.current_tier
     }
+
+    /// Computes a deterministic per-frame Pass 7B tile cap from real GPU timestamp headroom.
+    /// Returns 0 when downgraded below `DeepQuality`, or scales smoothly in `[min_tiles, base_max_tiles]`
+    /// as `ema_gpu_us` approaches the VBlank half-frame deadline `budget_us`.
+    pub fn recommend_tile_cap(&self, budget_us: f64, base_max_tiles: u16) -> u16 {
+        if self.current_tier < ExecutionTier::DeepQuality || base_max_tiles == 0 {
+            return 0;
+        }
+        let max_t = base_max_tiles.max(12);
+        if self.ema_gpu_us <= 0.0 || budget_us <= 1.0 {
+            return max_t;
+        }
+        let load_ratio = (self.ema_gpu_us / budget_us).clamp(0.0, 1.2);
+        if load_ratio <= 0.55 {
+            return max_t;
+        }
+        if load_ratio >= 0.92 {
+            return 12.min(max_t);
+        }
+        // Linear ramp down between 55% and 92% of VBlank compute budget
+        let t = (0.92 - load_ratio) / (0.92 - 0.55);
+        let min_t = 16.min(max_t);
+        let scaled = f64::from(min_t) + t * f64::from(max_t - min_t);
+        (scaled.round() as u16).clamp(12, max_t)
+    }
+}
+
+/// Zero-dependency Linux APU/GPU power sensor (`hwmon` microwatts or RAPL microjoules)
+/// for quantifying FPS-per-Watt efficiency on Steam Deck / handhelds / hybrid laptops.
+#[derive(Debug, Clone)]
+pub struct PowerSampler {
+    hwmon_microwatt_path: Option<PathBuf>,
+    rapl_microjoule_path: Option<PathBuf>,
+    last_energy_uj: Option<(u64, Instant)>,
+}
+
+impl Default for PowerSampler {
+    fn default() -> Self {
+        Self::discover()
+    }
+}
+
+impl PowerSampler {
+    pub fn discover() -> Self {
+        let mut hwmon_microwatt_path = None;
+        if let Ok(entries) = fs::read_dir("/sys/class/hwmon") {
+            for entry in entries.flatten() {
+                let dir = entry.path();
+                let name = fs::read_to_string(dir.join("name"))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase();
+                if matches!(name.as_str(), "amdgpu" | "i915" | "xe" | "nvidia") {
+                    for cand in ["power1_average", "power1_input"] {
+                        let p = dir.join(cand);
+                        if p.is_file() {
+                            hwmon_microwatt_path = Some(p);
+                            break;
+                        }
+                    }
+                }
+                if hwmon_microwatt_path.is_some() {
+                    break;
+                }
+            }
+        }
+
+        let rapl_candidate = Path::new("/sys/class/powercap/intel-rapl:0/energy_uj");
+        let rapl_microjoule_path = if rapl_candidate.is_file() {
+            Some(rapl_candidate.to_path_buf())
+        } else {
+            None
+        };
+
+        Self {
+            hwmon_microwatt_path,
+            rapl_microjoule_path,
+            last_energy_uj: None,
+        }
+    }
+
+    pub fn is_available(&self) -> bool {
+        self.hwmon_microwatt_path.is_some() || self.rapl_microjoule_path.is_some()
+    }
+
+    pub fn sample_watts(&mut self) -> Option<f32> {
+        if let Some(ref p) = self.hwmon_microwatt_path {
+            if let Ok(raw) = fs::read_to_string(p) {
+                if let Ok(uw) = raw.trim().parse::<u64>() {
+                    if uw > 0 {
+                        return Some((uw as f64 * 1e-6) as f32);
+                    }
+                }
+            }
+        }
+        if let Some(ref p) = self.rapl_microjoule_path {
+            if let Ok(raw) = fs::read_to_string(p) {
+                if let Ok(uj) = raw.trim().parse::<u64>() {
+                    let now = Instant::now();
+                    if let Some((prev_uj, prev_tp)) = self.last_energy_uj.replace((uj, now)) {
+                        let dt = (now - prev_tp).as_secs_f64();
+                        if dt >= 0.02 && uj >= prev_uj {
+                            let watts = ((uj - prev_uj) as f64 * 1e-6) / dt;
+                            if (0.1..=250.0).contains(&watts) {
+                                return Some(watts as f32);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+pub fn compute_fps_per_watt(output_fps: f32, watts: f32) -> f32 {
+    if !output_fps.is_finite() || !watts.is_finite() || output_fps <= 0.0 || watts <= 0.05 {
+        return 0.0;
+    }
+    output_fps / watts
 }
 
 #[cfg(test)]
@@ -106,5 +229,26 @@ mod tests {
             }
         }
         assert!(upgraded, "governor should upgrade back after sustained headroom");
+    }
+
+    #[test]
+    fn dynamic_tile_cap_scales_smoothly_and_zeros_on_downgrade() {
+        let mut gov = LoadGovernor::new(ExecutionTier::DeepQuality);
+        // Plenty of headroom on 90Hz OLED half-frame budget (5,555 us) -> full 48-tile handheld cap
+        let _ = gov.update(2_200.0, 5_555.0);
+        assert_eq!(gov.recommend_tile_cap(5_555.0, 48), 48);
+
+        // Moderate pressure (~75% of budget) -> intermediate micro-budget
+        let mut mid_gov = LoadGovernor::new(ExecutionTier::DeepQuality);
+        let _ = mid_gov.update(4_200.0, 5_555.0);
+        let mid_cap = mid_gov.recommend_tile_cap(5_555.0, 48);
+        assert!(mid_cap > 16 && mid_cap < 48, "expected scaled cap, got {mid_cap}");
+
+        // Over budget (>90%) -> downgrades to LiteFused and drops Pass 7B cap to 0
+        let mut hot_gov = LoadGovernor::new(ExecutionTier::DeepQuality);
+        assert_eq!(hot_gov.update(5_300.0, 5_555.0), ExecutionTier::LiteFused);
+        assert_eq!(hot_gov.recommend_tile_cap(5_555.0, 48), 0);
+
+        assert!((compute_fps_per_watt(90.0, 9.0) - 10.0).abs() < 1e-4);
     }
 }

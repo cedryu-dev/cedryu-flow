@@ -8,7 +8,7 @@ layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 layout(push_constant) uniform RefinerPush {
     uvec2 dst_size;
     float residual_scale; // default 0.25
-    uint  flags;          // bit0: enable refiner, bit1: indirect tile-gated mode
+    uint  flags;          // bit0: enable, bit1: indirect mode, bits[31:16]: dynamic max_active_tiles (0 = default 160)
 } pc;
 
 layout(set = 0, binding = 0) uniform sampler2D u_WarpedPrev;
@@ -34,8 +34,17 @@ const uint OFF_STEM_B = 2160u;
 const uint OFF_BLOCK0 = 2184u;
 const uint BLOCK_STRIDE = 1416u;
 const uint OFF_HEAD_W = 6432u;
-const uint OVERFLOW_SOFT = 112u; // Above this, fade residual smoothly across all tiles
-const uint OVERFLOW_HARD = 160u; // Above this, uniform fast bypass to warped_prev (0 flicker / 0 seams)
+const uint DEFAULT_OVERFLOW_HARD = 160u;
+uint resolve_overflow_hard() {
+    uint dynamic_cap = (pc.flags >> 16u) & 0xFFFFu;
+    return (dynamic_cap > 0u) ? max(dynamic_cap, 12u) : DEFAULT_OVERFLOW_HARD;
+}
+uint resolve_overflow_soft() {
+    uint hard_cap = resolve_overflow_hard();
+    return max(8u, (hard_cap * 7u) / 10u);
+}
+#define OVERFLOW_HARD (resolve_overflow_hard())
+#define OVERFLOW_SOFT (resolve_overflow_soft())
 
 // Total LDS = 24,576 + 6,480 + 1,456 = 32,512 B (< 32,768 B guaranteed limit)
 shared uint s_feat[16][16][24]; // 16x16x48 FP16 activations
