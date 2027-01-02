@@ -134,6 +134,19 @@
       color: var(--text) !important;
     }
     .nav-cta:hover { background: rgba(241, 245, 249, 0.14); }
+    .lang-btn {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 8px;
+      color: var(--text-dim);
+      background: rgba(148, 163, 184, 0.08);
+      border: 1px solid var(--line-bright);
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .lang-btn:hover { color: var(--text); background: rgba(148, 163, 184, 0.16); }
 
     /* Hero */
     .hero {
@@ -598,10 +611,11 @@
         <span class="ver-badge">v0.3.2</span>
       </a>
       <div class="nav-links">
-        <a href="#architecture">架構</a>
-        <a href="#benchmarks">實測數據</a>
-        <a href="#install">安裝</a>
-        <a class="nav-cta" href="#downloads">下載套件</a>
+        <a href="#architecture" data-i18n="nav_arch">架構</a>
+        <a href="#benchmarks" data-i18n="nav_bench">實測數據</a>
+        <a href="#install" data-i18n="nav_install">安裝</a>
+        <button type="button" class="lang-btn" id="lang-toggle" aria-label="Switch language">EN</button>
+        <a class="nav-cta" href="#downloads" data-i18n="nav_dl">下載套件</a>
       </div>
     </nav>
   </div>
@@ -610,42 +624,42 @@
     <section class="hero">
       <div class="eyebrow">
         <span class="pulse-dot"></span>
-        <span>Apache-2.0 · 零專有 DLL · Stage 3 蒸餾權重已內嵌</span>
+        <span data-i18n="hero_eyebrow">Apache-2.0 · 零專有 DLL · Stage 3 蒸餾權重已內嵌</span>
       </div>
-      <h1>專為低顯存 Linux 打造的<br /><span class="grad">Vulkan 2× 補幀引擎</span></h1>
+      <h1 data-i18n-html="hero_h1">專為低顯存 Linux 打造的<br /><span class="grad">Vulkan 2× 補幀引擎</span></h1>
       <p class="hero-sub">
-        以 Rust 編寫的輕量 Vulkan 隱式層，支援桌面 Gamescope 零注入隔離、雙卡 DMA-BUF Offload（dGPU → iGPU），並開箱內建 <strong>28.51 KiB FP16</strong> 神經微修補模型。
+        <span data-i18n-html="hero_sub">以 Rust 編寫的輕量 Vulkan 隱式層，支援桌面 Gamescope 零注入隔離、雙卡 DMA-BUF Offload（dGPU → iGPU），並開箱內建 <strong>28.51 KiB FP16</strong> 神經微修補模型。</span>
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="#downloads">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          下載 v0.3.2
+          <span data-i18n="cta_dl">下載 v0.3.2</span>
         </a>
-        <a class="btn btn-secondary" href="https://github.com/cedryu-dev/cedryu-flow">GitHub 原始碼</a>
-        <a class="btn btn-secondary" href="https://github.com/cedryu-dev/cedryu-flow/releases/tag/v0.3.2">Release 頁面</a>
+        <a class="btn btn-secondary" href="https://github.com/cedryu-dev/cedryu-flow" data-i18n="cta_src">GitHub 原始碼</a>
+        <a class="btn btn-secondary" href="https://github.com/cedryu-dev/cedryu-flow/releases/tag/v0.3.2" data-i18n="cta_rel">Release 頁面</a>
       </div>
     </section>
 
     <section class="kpi-grid" aria-label="Key metrics">
       <div class="kpi">
-        <div class="kpi-label">720p 私有顯存</div>
+        <div class="kpi-label" data-i18n="kpi1_k">720p 私有顯存</div>
         <div class="kpi-value">18.18 MB</div>
-        <div class="kpi-note">含 Pass 7B 微修補僅 25.59 MB</div>
+        <div class="kpi-note" data-i18n="kpi1_s">含 Pass 7B 微修補僅 25.59 MB</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">遮擋區 PSNR 增益</div>
+        <div class="kpi-label" data-i18n="kpi2_k">遮擋區 PSNR 增益</div>
         <div class="kpi-value" style="color:#6ee7b7">+0.35 dB</div>
-        <div class="kpi-note">真實 Vulkan Stage 3 殘差蒸餾</div>
+        <div class="kpi-note" data-i18n="kpi2_s">真實 Vulkan Stage 3 殘差蒸餾</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">內嵌模型體積</div>
+        <div class="kpi-label" data-i18n="kpi3_k">內嵌模型體積</div>
         <div class="kpi-value">28.51 KiB</div>
-        <div class="kpi-note">14,596 參數 FP16 · 零手動路徑</div>
+        <div class="kpi-note" data-i18n="kpi3_s">14,596 參數 FP16 · 零手動路徑</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">Offload 自動預算</div>
+        <div class="kpi-label" data-i18n="kpi4_k">Offload 自動預算</div>
         <div class="kpi-value">48 MB</div>
-        <div class="kpi-note">副卡具 FP16 且 ≥ 512 MB 可用顯存</div>
+        <div class="kpi-note" data-i18n="kpi4_s">副卡具 FP16 且 ≥ 512 MB 可用顯存</div>
       </div>
     </section>
 
@@ -653,62 +667,62 @@
       <div class="sec-head">
         <div>
           <div class="sec-kicker">Architecture</div>
-          <h2>雙卡 DMA-BUF Offload 與稀疏微修補管線</h2>
+          <h2 data-i18n="arch_h2">雙卡 DMA-BUF Offload 與稀疏微修補管線</h2>
         </div>
-        <p class="sec-desc">將補幀負載從遊戲渲染卡完全卸載至副卡，並透過 <code>vkCmdDispatchIndirect</code> 只針對低信心遮擋磚塊派發神經修補。</p>
+        <p class="sec-desc" data-i18n-html="arch_desc">將補幀負載從遊戲渲染卡完全卸載至副卡，並透過 <code>vkCmdDispatchIndirect</code> 只針對低信心遮擋磚塊派發神經修補。</p>
       </div>
 
       <div class="arch-card">
         <div class="pipe">
           <div class="node">
             <div class="node-tag">Primary GPU</div>
-            <div class="node-title">dGPU 遊戲渲染</div>
-            <div class="node-sub">MX330 / 獨顯專注產出原生幀，零計算爭搶</div>
+            <div class="node-title" data-i18n="n1_t">dGPU 遊戲渲染</div>
+            <div class="node-sub" data-i18n="n1_s">MX330 / 獨顯專注產出原生幀，零計算爭搶</div>
           </div>
           <div class="arrow" aria-hidden="true">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
           </div>
           <div class="node accent-cyan">
             <div class="node-tag">Zero-Copy Bridge</div>
-            <div class="node-title">DMA-BUF 跨卡交換</div>
-            <div class="node-sub">gamescope 獨立合成層，桌面預設零遊戲注入</div>
+            <div class="node-title" data-i18n="n2_t">DMA-BUF 跨卡交換</div>
+            <div class="node-sub" data-i18n="n2_s">gamescope 獨立合成層，桌面預設零遊戲注入</div>
           </div>
           <div class="arrow" aria-hidden="true">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
           </div>
           <div class="node accent-emerald">
             <div class="node-tag">Secondary GPU (CNFG)</div>
-            <div class="node-title">光流 Stage 1–3 + Pass 7B</div>
-            <div class="node-sub">FP16 內嵌權重殘差修補，僅處理遮擋磚塊</div>
+            <div class="node-title" data-i18n="n3_t">光流 Stage 1–3 + Pass 7B</div>
+            <div class="node-sub" data-i18n="n3_s">FP16 內嵌權重殘差修補，僅處理遮擋磚塊</div>
           </div>
           <div class="arrow" aria-hidden="true">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
           </div>
           <div class="node">
             <div class="node-tag">Swapchain</div>
-            <div class="node-title">2× 原生直出</div>
-            <div class="node-sub">8 / 10 / 16-bit 零 Blit Passthrough</div>
+            <div class="node-title" data-i18n="n4_t">2× 原生直出</div>
+            <div class="node-sub" data-i18n="n4_s">8 / 10 / 16-bit 零 Blit Passthrough</div>
           </div>
         </div>
 
         <div class="vram-compare">
           <div>
             <div class="bar-row">
-              <div class="bar-meta"><span>Stage 1–3 光流基底 (720p)</span><code>18.18 MB</code></div>
+              <div class="bar-meta"><span data-i18n="bar1">Stage 1–3 光流基底 (720p)</span><code>18.18 MB</code></div>
               <div class="bar-track"><div class="bar-fill" style="width: 38%"></div></div>
             </div>
             <div class="bar-row">
-              <div class="bar-meta"><span>Stage 1–3 + Pass 7A/7B (720p)</span><code>25.59 MB</code></div>
+              <div class="bar-meta"><span data-i18n="bar2">Stage 1–3 + Pass 7A/7B (720p)</span><code>25.59 MB</code></div>
               <div class="bar-track"><div class="bar-fill violet" style="width: 53%"></div></div>
             </div>
           </div>
           <div>
             <div class="bar-row">
-              <div class="bar-meta"><span>Stage 1–3 光流基底 (1080p)</span><code>43.53 MB</code></div>
+              <div class="bar-meta"><span data-i18n="bar3">Stage 1–3 光流基底 (1080p)</span><code>43.53 MB</code></div>
               <div class="bar-track"><div class="bar-fill amber" style="width: 90%"></div></div>
             </div>
             <div class="bar-row">
-              <div class="bar-meta"><span>Offload 模式自動預算上限</span><code>48.00 MB</code></div>
+              <div class="bar-meta"><span data-i18n="bar4">Offload 模式自動預算上限</span><code>48.00 MB</code></div>
               <div class="bar-track"><div class="bar-fill" style="width: 100%; opacity: 0.45"></div></div>
             </div>
           </div>
@@ -720,22 +734,22 @@
           <div class="feat-ico" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
           </div>
-          <h3>多格式雲端 CI/CD</h3>
-          <p>一次發布涵蓋 <code>x86_64</code> 與 <code>aarch64</code>：自動產出 <code>.tar.gz</code>、<code>.deb</code>、Arch <code>.pkg.tar.zst</code>、Fedora/Bazzite <code>.rpm</code> 與 <code>SHA256SUMS.txt</code>。</p>
+          <h3 data-i18n="f1_t">多格式雲端 CI/CD</h3>
+          <p data-i18n-html="f1_d">一次發布涵蓋 <code>x86_64</code> 與 <code>aarch64</code>：自動產出 <code>.tar.gz</code>、<code>.deb</code>、Arch <code>.pkg.tar.zst</code>、Fedora/Bazzite <code>.rpm</code> 與 <code>SHA256SUMS.txt</code>。</p>
         </div>
         <div class="feat">
           <div class="feat-ico" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
           </div>
-          <h3>開箱即用免環境變數</h3>
-          <p><code>micro_refiner_fp16.bin</code> 直接內嵌於 <code>libcedryu_layer.so</code> 並隨套件安裝，搭配 <code>config.env</code> 一行啟動 <code>cedryu-run --fps 60 -- %command%</code>。</p>
+          <h3 data-i18n="f2_t">開箱即用免環境變數</h3>
+          <p data-i18n-html="f2_d"><code>micro_refiner_fp16.bin</code> 直接內嵌於 <code>libcedryu_layer.so</code> 並隨套件安裝，搭配 <code>config.env</code> 一行啟動 <code>cedryu-run --fps 60 -- %command%</code>。</p>
         </div>
         <div class="feat">
           <div class="feat-ico" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           </div>
-          <h3>零 Electron 控制面板</h3>
-          <p>內建極光玻璃 <code>cedryud --app</code> 控制中心，支援 Steam Deck QAM 精簡視圖（<code>Alt+Q</code>）、手把導覽，與 Offload／微修補即時開關。</p>
+          <h3 data-i18n="f3_t">零 Electron 控制面板</h3>
+          <p data-i18n-html="f3_d">內建極光玻璃 <code>cedryud --app</code> 控制中心，支援 Steam Deck QAM 精簡視圖（<code>Alt+Q</code>）、手把導覽，與 Offload／微修補即時開關。</p>
         </div>
       </div>
     </section>
@@ -744,18 +758,18 @@
       <div class="sec-head">
         <div>
           <div class="sec-kicker">Verified Runs</div>
-          <h2>實機參考數據（1280×720, zero-blit）</h2>
+          <h2 data-i18n="bench_h2">實機參考數據（1280×720, zero-blit）</h2>
         </div>
-        <p class="sec-desc">測試平台：NVIDIA GeForce MX330 + Intel Iris Xe 雙卡筆電、<code>gamescope 3.16.20</code>、<code>FlowScale: 0.50</code>。</p>
+        <p class="sec-desc" data-i18n-html="bench_desc">測試平台：NVIDIA GeForce MX330 + Intel Iris Xe 雙卡筆電、<code>gamescope 3.16.20</code>、<code>FlowScale: 0.50</code>。</p>
       </div>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>測試負載</th>
-              <th>執行模式 / 顯存</th>
-              <th>Swapchain 格式</th>
-              <th>實測結果</th>
+              <th data-i18n="th_work">測試負載</th>
+              <th data-i18n="th_mode">執行模式 / 顯存</th>
+              <th data-i18n="th_fmt">Swapchain 格式</th>
+              <th data-i18n="th_res">實測結果</th>
               <th>Fallbacks</th>
             </tr>
           </thead>
@@ -797,14 +811,14 @@
       <div class="sec-head">
         <div>
           <div class="sec-kicker">Downloads</div>
-          <h2>下載 v0.3.2 發行套件</h2>
+          <h2 data-i18n="dl_h2">下載 v0.3.2 發行套件</h2>
         </div>
       </div>
 
       <div class="compat-banner">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex:0 0 auto;margin-top:2px"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
         <div>
-          <strong>glibc 2.39+ 相容性提示：</strong>官方預編檔建置於 Ubuntu 24.04（相容 SteamOS、Arch、Fedora、Bazzite、Ubuntu 24.04+）。若您使用 Ubuntu 22.04 或 Debian 12，請改以原始碼執行 <code>./install.sh</code>。
+          <span data-i18n-html="compat_msg"><strong>glibc 2.39+ 相容性提示：</strong>官方預編檔建置於 Ubuntu 24.04（相容 SteamOS、Arch、Fedora、Bazzite、Ubuntu 24.04+）。若您使用 Ubuntu 22.04 或 Debian 12，請改以原始碼執行 <code>./install.sh</code>。</span>
         </div>
       </div>
 
@@ -812,10 +826,10 @@
         <div class="dl-card">
           <div>
             <div class="dl-top">
-              <h3>SteamOS / 通用 Tarball</h3>
-              <span class="rec-pill">Steam Deck 推薦</span>
+              <h3 data-i18n="dl1_t">SteamOS / 通用 Tarball</h3>
+              <span class="rec-pill" data-i18n="dl1_p">Steam Deck 推薦</span>
             </div>
-            <p style="margin-top:8px">裝進 <code>~/.local</code>，不修改唯讀系統區，SteamOS 更新後依然保留。</p>
+            <p style="margin-top:8px" data-i18n-html="dl1_d">裝進 <code>~/.local</code>，不修改唯讀系統區，SteamOS 更新後依然保留。</p>
           </div>
           <div class="dl-actions">
             <a class="dl-btn" href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow-0.3.2-linux-x86_64.tar.gz">x86_64 .tar.gz</a>
@@ -828,7 +842,7 @@
             <div class="dl-top">
               <h3>Debian / Ubuntu 24.04+</h3>
             </div>
-            <p style="margin-top:8px">系統層級 <code>.deb</code>，內含 <code>cedryud</code> 控制中心與系統權重。</p>
+            <p style="margin-top:8px" data-i18n-html="dl2_d">系統層級 <code>.deb</code>，內含 <code>cedryud</code> 控制中心與系統權重。</p>
           </div>
           <div class="dl-actions">
             <a class="dl-btn" href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow_0.3.2_amd64.deb">amd64 .deb</a>
@@ -841,7 +855,7 @@
             <div class="dl-top">
               <h3>Arch / CachyOS / EndeavourOS</h3>
             </div>
-            <p style="margin-top:8px">標準 pacman 預編套件（<code>x86_64</code>）。</p>
+            <p style="margin-top:8px" data-i18n-html="dl3_d">標準 pacman 預編套件（<code>x86_64</code>）。</p>
           </div>
           <div class="dl-actions">
             <a class="dl-btn" href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow-0.3.2-1-x86_64.pkg.tar.zst">x86_64 .pkg.tar.zst</a>
@@ -852,12 +866,12 @@
           <div>
             <div class="dl-top">
               <h3>Fedora / Nobara / Bazzite</h3>
-              <span class="rec-pill">rpm-ostree 友善</span>
+              <span class="rec-pill" data-i18n="dl4_p">rpm-ostree 友善</span>
             </div>
-            <p style="margin-top:8px">支援 <code>dnf</code> 與 <code>rpm-ostree</code> 疊加安裝，點選下方前往 Release 抓對應 Fedora 版號之 <code>.rpm</code>。</p>
+            <p style="margin-top:8px" data-i18n-html="dl4_d">支援 <code>dnf</code> 與 <code>rpm-ostree</code> 疊加安裝，點選下方前往 Release 抓對應 Fedora 版號之 <code>.rpm</code>。</p>
           </div>
           <div class="dl-actions">
-            <a class="dl-btn" href="https://github.com/cedryu-dev/cedryu-flow/releases/tag/v0.3.2">下載 .rpm (x86_64 / aarch64)</a>
+            <a class="dl-btn" href="https://github.com/cedryu-dev/cedryu-flow/releases/tag/v0.3.2" data-i18n="dl4_b">下載 .rpm (x86_64 / aarch64)</a>
             <a class="dl-btn alt" href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/SHA256SUMS.txt">SHA256SUMS.txt</a>
           </div>
         </div>
@@ -868,7 +882,7 @@
       <div class="sec-head">
         <div>
           <div class="sec-kicker">Quick Start</div>
-          <h2>安裝與啟動指令</h2>
+          <h2 data-i18n="inst_h2">安裝與啟動指令</h2>
         </div>
       </div>
 
@@ -880,7 +894,7 @@
             <button class="tab" type="button" data-tab="arch">Arch Linux</button>
             <button class="tab" type="button" data-tab="deb">Ubuntu / Debian</button>
           </div>
-          <button class="copy-btn" type="button" id="copy-cmd">複製指令</button>
+          <button class="copy-btn" type="button" id="copy-cmd" data-i18n="copy_btn">複製指令</button>
         </div>
 
         <div class="tab-panel active" id="tab-steamos">
@@ -920,17 +934,170 @@
     <footer>
       <span>Licensed under <a href="https://github.com/cedryu-dev/cedryu-flow/blob/main/LICENSE">Apache-2.0</a> · Cedryu Flow Contributors</span>
       <span>
-        <a href="https://github.com/cedryu-dev/cedryu-flow/blob/main/docs/CNFG_SPEC.md">CNFG 規格書</a> ·
+        <a href="https://github.com/cedryu-dev/cedryu-flow/blob/main/docs/CNFG_SPEC.md" data-i18n="ft_spec">CNFG 規格書</a> ·
         <a href="https://github.com/cedryu-dev/cedryu-flow/blob/main/README.md">README</a> ·
-        <a href="https://github.com/cedryu-dev/cedryu-flow/blob/main/DISCLAIMER.md">免責聲明</a>
+        <a href="https://github.com/cedryu-dev/cedryu-flow/blob/main/DISCLAIMER.md" data-i18n="ft_disc">免責聲明</a>
       </span>
     </footer>
   </main>
 
   <script>
+    const I18N = {
+      'zh-Hant': {
+        _title: 'Cedryu Flow v0.3.2 — 開源 Vulkan 補幀引擎',
+        _toggle: 'EN',
+        nav_arch: '架構',
+        nav_bench: '實測數據',
+        nav_install: '安裝',
+        nav_dl: '下載套件',
+        hero_eyebrow: 'Apache-2.0 · 零專有 DLL · Stage 3 蒸餾權重已內嵌',
+        hero_h1: '專為低顯存 Linux 打造的<br /><span class="grad">Vulkan 2× 補幀引擎</span>',
+        hero_sub: '以 Rust 編寫的輕量 Vulkan 隱式層，支援桌面 Gamescope 零注入隔離、雙卡 DMA-BUF Offload（dGPU → iGPU），並開箱內建 <strong>28.51 KiB FP16</strong> 神經微修補模型。',
+        cta_dl: '下載 v0.3.2',
+        cta_src: 'GitHub 原始碼',
+        cta_rel: 'Release 頁面',
+        kpi1_k: '720p 私有顯存',
+        kpi1_s: '含 Pass 7B 微修補僅 25.59 MB',
+        kpi2_k: '遮擋區 PSNR 增益',
+        kpi2_s: '真實 Vulkan Stage 3 殘差蒸餾',
+        kpi3_k: '內嵌模型體積',
+        kpi3_s: '14,596 參數 FP16 · 零手動路徑',
+        kpi4_k: 'Offload 自動預算',
+        kpi4_s: '副卡具 FP16 且 ≥ 512 MB 可用顯存',
+        arch_h2: '雙卡 DMA-BUF Offload 與稀疏微修補管線',
+        arch_desc: '將補幀負載從遊戲渲染卡完全卸載至副卡，並透過 <code>vkCmdDispatchIndirect</code> 只針對低信心遮擋磚塊派發神經修補。',
+        n1_t: 'dGPU 遊戲渲染',
+        n1_s: 'MX330 / 獨顯專注產出原生幀，零計算爭搶',
+        n2_t: 'DMA-BUF 跨卡交換',
+        n2_s: 'gamescope 獨立合成層，桌面預設零遊戲注入',
+        n3_t: '光流 Stage 1–3 + Pass 7B',
+        n3_s: 'FP16 內嵌權重殘差修補，僅處理遮擋磚塊',
+        n4_t: '2× 原生直出',
+        n4_s: '8 / 10 / 16-bit 零 Blit Passthrough',
+        bar1: 'Stage 1–3 光流基底 (720p)',
+        bar2: 'Stage 1–3 + Pass 7A/7B (720p)',
+        bar3: 'Stage 1–3 光流基底 (1080p)',
+        bar4: 'Offload 模式自動預算上限',
+        f1_t: '多格式雲端 CI/CD',
+        f1_d: '一次發布涵蓋 <code>x86_64</code> 與 <code>aarch64</code>：自動產出 <code>.tar.gz</code>、<code>.deb</code>、Arch <code>.pkg.tar.zst</code>、Fedora/Bazzite <code>.rpm</code> 與 <code>SHA256SUMS.txt</code>。',
+        f2_t: '開箱即用免環境變數',
+        f2_d: '<code>micro_refiner_fp16.bin</code> 直接內嵌於 <code>libcedryu_layer.so</code> 並隨套件安裝，搭配 <code>config.env</code> 一行啟動 <code>cedryu-run --fps 60 -- %command%</code>。',
+        f3_t: '零 Electron 控制面板',
+        f3_d: '內建極光玻璃 <code>cedryud --app</code> 控制中心，支援 Steam Deck QAM 精簡視圖（<code>Alt+Q</code>）、手把導覽，與 Offload／微修補即時開關。',
+        bench_h2: '實機參考數據（1280×720, zero-blit）',
+        bench_desc: '測試平台：NVIDIA GeForce MX330 + Intel Iris Xe 雙卡筆電、<code>gamescope 3.16.20</code>、<code>FlowScale: 0.50</code>。',
+        th_work: '測試負載',
+        th_mode: '執行模式 / 顯存',
+        th_fmt: 'Swapchain 格式',
+        th_res: '實測結果',
+        dl_h2: '下載 v0.3.2 發行套件',
+        compat_msg: '<strong>glibc 2.39+ 相容性提示：</strong>官方預編檔建置於 Ubuntu 24.04（相容 SteamOS、Arch、Fedora、Bazzite、Ubuntu 24.04+）。若您使用 Ubuntu 22.04 或 Debian 12，請改以原始碼執行 <code>./install.sh</code>。',
+        dl1_t: 'SteamOS / 通用 Tarball',
+        dl1_p: 'Steam Deck 推薦',
+        dl1_d: '裝進 <code>~/.local</code>，不修改唯讀系統區，SteamOS 更新後依然保留。',
+        dl2_d: '系統層級 <code>.deb</code>，內含 <code>cedryud</code> 控制中心與系統權重。',
+        dl3_d: '標準 pacman 預編套件（<code>x86_64</code>）。',
+        dl4_p: 'rpm-ostree 友善',
+        dl4_d: '支援 <code>dnf</code> 與 <code>rpm-ostree</code> 疊加安裝，點選下方前往 Release 抓對應 Fedora 版號之 <code>.rpm</code>。',
+        dl4_b: '下載 .rpm (x86_64 / aarch64)',
+        inst_h2: '安裝與啟動指令',
+        copy_btn: '複製指令',
+        copied_btn: '已複製 ✓',
+        ft_spec: 'CNFG 規格書',
+        ft_disc: '免責聲明',
+      },
+      en: {
+        _title: 'Cedryu Flow v0.3.2 — Open-Source Vulkan Frame Generation',
+        _toggle: '繁中',
+        nav_arch: 'Architecture',
+        nav_bench: 'Benchmarks',
+        nav_install: 'Install',
+        nav_dl: 'Downloads',
+        hero_eyebrow: 'Apache-2.0 · Zero Proprietary DLLs · Embedded Stage 3 Weights',
+        hero_h1: 'Open-Source<br /><span class="grad">Vulkan 2× Frame Generation</span>',
+        hero_sub: 'A lightweight Rust Vulkan implicit layer for low-VRAM Linux GPUs, dual-GPU laptops, and handhelds. Features zero-injection desktop Gamescope isolation, DMA-BUF Offload (dGPU → iGPU), and built-in <strong>28.51 KiB FP16</strong> neural micro-refinement.',
+        cta_dl: 'Download v0.3.2',
+        cta_src: 'GitHub Source',
+        cta_rel: 'Release Notes',
+        kpi1_k: '720p Private VRAM',
+        kpi1_s: '25.59 MB with Pass 7B refiner',
+        kpi2_k: 'Occlusion PSNR Gain',
+        kpi2_s: 'Real Vulkan Stage 3 distillation',
+        kpi3_k: 'Embedded Weights',
+        kpi3_s: '14,596 FP16 params · Zero path setup',
+        kpi4_k: 'Offload Auto Budget',
+        kpi4_s: 'FP16 iGPU with ≥ 512 MB free VRAM',
+        arch_h2: 'Dual-GPU DMA-BUF Offload & Sparse Refiner Pipeline',
+        arch_desc: 'Offload frame generation completely off your primary rendering GPU while dispatching neural refinement only on low-confidence disoccluded tiles via <code>vkCmdDispatchIndirect</code>.',
+        n1_t: 'dGPU Rendering',
+        n1_s: 'MX330 / dGPU focuses purely on native frames with zero compute contention',
+        n2_t: 'DMA-BUF Bridge',
+        n2_s: 'Isolated gamescope layer with zero game-process injection on desktop',
+        n3_t: 'Optical Flow + Pass 7B',
+        n3_s: 'Embedded FP16 residual refinement on active disoccluded tiles only',
+        n4_t: '2× Native Output',
+        n4_s: '8 / 10 / 16-bit zero-blit passthrough',
+        bar1: 'Stage 1–3 Optical Flow Base (720p)',
+        bar2: 'Stage 1–3 + Pass 7A/7B (720p)',
+        bar3: 'Stage 1–3 Optical Flow Base (1080p)',
+        bar4: 'Offload Mode Auto Budget Cap',
+        f1_t: 'Multi-Distro Cloud CI/CD',
+        f1_d: 'Single-tag releases for <code>x86_64</code> and <code>aarch64</code>: <code>.tar.gz</code>, <code>.deb</code>, Arch <code>.pkg.tar.zst</code>, Fedora/Bazzite <code>.rpm</code>, and <code>SHA256SUMS.txt</code>.',
+        f2_t: 'Zero-Config Out of the Box',
+        f2_d: '<code>micro_refiner_fp16.bin</code> is embedded inside <code>libcedryu_layer.so</code> and installed system-wide. Save defaults once and launch with <code>cedryu-run --fps 60 -- %command%</code>.',
+        f3_t: 'Zero-Electron Control Panel',
+        f3_d: 'Aurora-glass <code>cedryud --app</code> panel with Steam Deck QAM compact view (<code>Alt+Q</code>), gamepad navigation, and live Offload / Refiner toggles.',
+        bench_h2: 'Verified Measurements (1280×720, zero-blit)',
+        bench_desc: 'Testbed: NVIDIA GeForce MX330 + Intel Iris Xe dual-GPU laptop, <code>gamescope 3.16.20</code>, <code>FlowScale: 0.50</code>.',
+        th_work: 'Workload',
+        th_mode: 'Mode / VRAM',
+        th_fmt: 'Swapchain Format',
+        th_res: 'Result',
+        dl_h2: 'Download v0.3.2 Packages',
+        compat_msg: '<strong>glibc 2.39+ Requirement:</strong> Prebuilt binaries are compiled on Ubuntu 24.04 (compatible with SteamOS, Arch, Fedora, Bazzite, and Ubuntu 24.04+). On Ubuntu 22.04 or Debian 12, build from source with <code>./install.sh</code>.',
+        dl1_t: 'SteamOS / Portable Tarball',
+        dl1_p: 'Recommended for Steam Deck',
+        dl1_d: 'Installs into <code>~/.local</code> without touching the immutable root partition; survives SteamOS updates.',
+        dl2_d: 'System-wide <code>.deb</code> package bundling <code>cedryud</code> control panel and default weights.',
+        dl3_d: 'Standard pacman prebuilt package (<code>x86_64</code>).',
+        dl4_p: 'rpm-ostree Friendly',
+        dl4_d: 'Supports <code>dnf</code> and <code>rpm-ostree</code> layering. Download the matching Fedora release <code>.rpm</code> on the Releases page.',
+        dl4_b: 'Download .rpm (x86_64 / aarch64)',
+        inst_h2: 'Install & Launch Commands',
+        copy_btn: 'Copy',
+        copied_btn: 'Copied ✓',
+        ft_spec: 'CNFG Spec',
+        ft_disc: 'Disclaimer',
+      },
+    };
+
+    const langBtn = document.getElementById('lang-toggle');
     const tabs = document.querySelectorAll('.tab');
     const panels = document.querySelectorAll('.tab-panel');
     const copyBtn = document.getElementById('copy-cmd');
+    let currentLang = localStorage.getItem('cedryu_lang') === 'en' ? 'en' : 'zh-Hant';
+
+    function applyLang(lang) {
+      currentLang = lang;
+      const dict = I18N[lang];
+      document.documentElement.lang = lang;
+      document.title = dict._title;
+      langBtn.textContent = dict._toggle;
+      document.querySelectorAll('[data-i18n]').forEach((el) => {
+        const k = el.getAttribute('data-i18n');
+        if (dict[k] !== undefined) el.textContent = dict[k];
+      });
+      document.querySelectorAll('[data-i18n-html]').forEach((el) => {
+        const k = el.getAttribute('data-i18n-html');
+        if (dict[k] !== undefined) el.innerHTML = dict[k];
+      });
+      copyBtn.classList.remove('ok');
+      localStorage.setItem('cedryu_lang', lang);
+    }
+
+    langBtn.addEventListener('click', () => {
+      applyLang(currentLang === 'zh-Hant' ? 'en' : 'zh-Hant');
+    });
 
     tabs.forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -938,7 +1105,7 @@
         panels.forEach((p) => p.classList.remove('active'));
         btn.classList.add('active');
         document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
-        copyBtn.textContent = '複製指令';
+        copyBtn.textContent = I18N[currentLang].copy_btn;
         copyBtn.classList.remove('ok');
       });
     });
@@ -948,14 +1115,16 @@
       if (!activePre) return;
       try {
         await navigator.clipboard.writeText(activePre.textContent.trim());
-        copyBtn.textContent = '已複製 ✓';
+        copyBtn.textContent = I18N[currentLang].copied_btn;
         copyBtn.classList.add('ok');
         setTimeout(() => {
-          copyBtn.textContent = '複製指令';
+          copyBtn.textContent = I18N[currentLang].copy_btn;
           copyBtn.classList.remove('ok');
         }, 1600);
       } catch (_) {}
     });
+
+    applyLang(currentLang);
   </script>
 </body>
 </html>
