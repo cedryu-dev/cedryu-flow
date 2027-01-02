@@ -608,7 +608,7 @@
           </svg>
         </span>
         <span>Cedryu Flow</span>
-        <span class="ver-badge">v0.3.2</span>
+        <span class="ver-badge" id="ver-badge">v0.3.2</span>
       </a>
       <div class="nav-links">
         <a href="#architecture" data-i18n="nav_arch">架構</a>
@@ -636,7 +636,7 @@
           <span data-i18n="cta_dl">下載 v0.3.2</span>
         </a>
         <a class="btn btn-secondary" href="https://github.com/cedryu-dev/cedryu-flow" data-i18n="cta_src">GitHub 原始碼</a>
-        <a class="btn btn-secondary" href="https://github.com/cedryu-dev/cedryu-flow/releases/tag/v0.3.2" data-i18n="cta_rel">Release 頁面</a>
+        <a class="btn btn-secondary" id="cta-rel-link" href="https://github.com/cedryu-dev/cedryu-flow/releases/tag/v0.3.2" data-i18n="cta_rel">Release 頁面</a>
       </div>
     </section>
 
@@ -831,7 +831,7 @@
             </div>
             <p style="margin-top:8px" data-i18n-html="dl1_d">裝進 <code>~/.local</code>，不修改唯讀系統區，SteamOS 更新後依然保留。</p>
           </div>
-          <div class="dl-actions">
+          <div class="dl-actions" id="dl-tar">
             <a class="dl-btn" href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow-0.3.2-linux-x86_64.tar.gz">x86_64 .tar.gz</a>
             <a class="dl-btn" href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow-0.3.2-linux-aarch64.tar.gz">aarch64 .tar.gz</a>
           </div>
@@ -844,7 +844,7 @@
             </div>
             <p style="margin-top:8px" data-i18n-html="dl2_d">系統層級 <code>.deb</code>，內含 <code>cedryud</code> 控制中心與系統權重。</p>
           </div>
-          <div class="dl-actions">
+          <div class="dl-actions" id="dl-deb">
             <a class="dl-btn" href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow_0.3.2_amd64.deb">amd64 .deb</a>
             <a class="dl-btn" href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow_0.3.2_arm64.deb">arm64 .deb</a>
           </div>
@@ -857,7 +857,7 @@
             </div>
             <p style="margin-top:8px" data-i18n-html="dl3_d">標準 pacman 預編套件（<code>x86_64</code>）。</p>
           </div>
-          <div class="dl-actions">
+          <div class="dl-actions" id="dl-arch">
             <a class="dl-btn" href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/cedryu-flow-0.3.2-1-x86_64.pkg.tar.zst">x86_64 .pkg.tar.zst</a>
           </div>
         </div>
@@ -870,7 +870,7 @@
             </div>
             <p style="margin-top:8px" data-i18n-html="dl4_d">支援 <code>dnf</code> 與 <code>rpm-ostree</code> 疊加安裝，點選下方前往 Release 抓對應 Fedora 版號之 <code>.rpm</code>。</p>
           </div>
-          <div class="dl-actions">
+          <div class="dl-actions" id="dl-rpm">
             <a class="dl-btn" href="https://github.com/cedryu-dev/cedryu-flow/releases/tag/v0.3.2" data-i18n="dl4_b">下載 .rpm (x86_64 / aarch64)</a>
             <a class="dl-btn alt" href="https://github.com/cedryu-dev/cedryu-flow/releases/download/v0.3.2/SHA256SUMS.txt">SHA256SUMS.txt</a>
           </div>
@@ -1125,6 +1125,103 @@
     });
 
     applyLang(currentLang);
+
+    (async function hydrateLatestRelease() {
+      const apiUrl = 'https://api.github.com/repos/cedryu-dev/cedryu-flow/releases/latest';
+      try {
+        const res = await fetch(apiUrl, {
+          headers: { Accept: 'application/vnd.github+json' },
+        });
+        if (!res.ok) return;
+        const rel = await res.json();
+        const tag = String(rel.tag_name || '').trim();
+        const assets = Array.isArray(rel.assets) ? rel.assets : [];
+        if (!tag || assets.length === 0) return;
+
+        const ver = tag.replace(/^v/, '');
+        const relUrl = rel.html_url || `https://github.com/cedryu-dev/cedryu-flow/releases/tag/${encodeURIComponent(tag)}`;
+
+        // Update version strings in I18N dictionary and active DOM
+        for (const lang of Object.keys(I18N)) {
+          I18N[lang]._title = I18N[lang]._title.replace(/v\d+\.\d+\.\d+/g, tag);
+          I18N[lang].cta_dl = I18N[lang].cta_dl.replace(/v\d+\.\d+\.\d+/g, tag);
+          I18N[lang].dl_h2 = I18N[lang].dl_h2.replace(/v\d+\.\d+\.\d+/g, tag);
+        }
+        const verBadge = document.getElementById('ver-badge');
+        if (verBadge) verBadge.textContent = tag;
+        const relLink = document.getElementById('cta-rel-link');
+        if (relLink) relLink.href = relUrl;
+        applyLang(currentLang);
+
+        const mkLink = (asset, label, isAlt) => {
+          const a = document.createElement('a');
+          a.className = isAlt ? 'dl-btn alt' : 'dl-btn';
+          a.href = asset.browser_download_url;
+          a.textContent = label || asset.name;
+          a.title = asset.name;
+          return a;
+        };
+
+        const pick = (re) => assets.find((a) => re.test(a.name));
+        const tarX64 = pick(/linux-x86_64\.tar\.gz$/);
+        const tarArm = pick(/linux-aarch64\.tar\.gz$/);
+        const debAmd = pick(/_amd64\.deb$/);
+        const debArm = pick(/_arm64\.deb$/);
+        const archPkg = pick(/x86_64\.pkg\.tar\.zst$/);
+        const rpmX64 = pick(/x86_64\.rpm$/);
+        const rpmArm = pick(/aarch64\.rpm$/);
+        const sums = pick(/^SHA256SUMS\.txt$/);
+
+        const setLinks = (id, list) => {
+          const el = document.getElementById(id);
+          if (!el || list.length === 0) return;
+          el.replaceChildren(...list);
+        };
+
+        setLinks('dl-tar', [
+          tarX64 && mkLink(tarX64, tarX64.name),
+          tarArm && mkLink(tarArm, tarArm.name),
+        ].filter(Boolean));
+
+        setLinks('dl-deb', [
+          debAmd && mkLink(debAmd, debAmd.name),
+          debArm && mkLink(debArm, debArm.name),
+        ].filter(Boolean));
+
+        setLinks('dl-arch', [
+          archPkg && mkLink(archPkg, archPkg.name),
+        ].filter(Boolean));
+
+        setLinks('dl-rpm', [
+          rpmX64 && mkLink(rpmX64, rpmX64.name),
+          rpmArm && mkLink(rpmArm, rpmArm.name),
+          sums && mkLink(sums, sums.name, true),
+        ].filter(Boolean));
+
+        // Sync filenames inside install command snippets
+        document.querySelectorAll('.tab-panel pre').forEach((pre) => {
+          let html = pre.innerHTML;
+          if (tarX64) {
+            const dirName = tarX64.name.replace(/\.tar\.gz$/, '');
+            html = html
+              .replace(/cedryu-flow-\d+\.\d+\.\d+-linux-x86_64\.tar\.gz/g, tarX64.name)
+              .replace(/cedryu-flow-\d+\.\d+\.\d+-linux-x86_64/g, dirName);
+          }
+          if (debAmd) {
+            html = html.replace(/cedryu-flow_\d+\.\d+\.\d+_amd64\.deb/g, debAmd.name);
+          }
+          if (archPkg) {
+            html = html.replace(/cedryu-flow-\d+\.\d+\.\d+-\d+-x86_64\.pkg\.tar\.zst/g, archPkg.name);
+          }
+          if (rpmX64) {
+            html = html.replace(/cedryu-flow-\d+\.\d+\.\d+-\d+\.[^\s<]+\.x86_64\.rpm/g, rpmX64.name);
+          }
+          pre.innerHTML = html;
+        });
+      } catch (_) {
+        // Keep static v0.3.2 fallback links on network/rate-limit error
+      }
+    })();
   </script>
 </body>
 </html>
