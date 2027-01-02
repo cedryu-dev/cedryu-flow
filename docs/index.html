@@ -804,6 +804,7 @@
         </div>
         <p class="sec-desc" data-i18n-html="bench_desc">測試平台：NVIDIA GeForce MX330 + Intel Iris Xe 雙卡筆電、<code>gamescope 3.16.20</code>、<code>FlowScale: 0.50</code>。</p>
       </div>
+      <h3 data-i18n="bench_sub_real" style="margin:0 0 12px;font-size:1.02rem;">實機圖層執行（Real-World Layer Runs）</h3>
       <div class="table-wrap">
         <table>
           <thead>
@@ -847,6 +848,53 @@
           </tbody>
         </table>
       </div>
+
+      <h3 data-i18n-html="bench_sub_pwr" style="margin:28px 0 12px;font-size:1.02rem;"><code>cedryu-bench</code> 720p 延遲與功耗實測（1280×720 → 1280×720，<code>--frames 120</code>）</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th data-i18n="th_cfg">配置</th>
+              <th data-i18n="th_vram">私有顯存</th>
+              <th data-i18n="th_newf">新幀 (1+2+3)</th>
+              <th data-i18n="th_interp">VBlank 合成</th>
+              <th data-i18n="th_avg">2× 平均成本</th>
+              <th data-i18n="th_maxfps">極限吞吐</th>
+              <th data-i18n-html="th_pwr">功耗與 FPS/W (<code>rapl:package-0</code>)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong data-i18n="pwr_cfg_xe">Intel Iris Xe (Stage 1–3)</strong></td>
+              <td><code>18.34 MB</code></td>
+              <td><code>7.381 ms</code></td>
+              <td><code>4.897 ms</code></td>
+              <td><code>6.139 ms</code></td>
+              <td><code>163 FPS</code></td>
+              <td data-i18n-html="pwr_val_xe"><code>20.72 W</code>（<code>7.9</code> max · <code>2.9</code> @60 · <code>4.3</code> @90，SoC 含 iGPU）</td>
+            </tr>
+            <tr>
+              <td><strong data-i18n="pwr_cfg_xe7b">Intel Iris Xe (Offload + Pass 7B)</strong></td>
+              <td><code>25.59 MB</code></td>
+              <td><code>7.393 ms</code></td>
+              <td><code>6.789 ms</code></td>
+              <td><code>7.091 ms</code></td>
+              <td><code>141 FPS</code></td>
+              <td data-i18n-html="pwr_val_xe7b"><code>21.07 W</code>（<code>6.7</code> max · <code>2.8</code> @60 · <code>4.3</code> @90，SoC 含 iGPU）</td>
+            </tr>
+            <tr>
+              <td><strong data-i18n="pwr_cfg_mx">NVIDIA MX330 (Stage 1–3)</strong></td>
+              <td><code>18.18 MB</code></td>
+              <td><code>7.331 ms</code></td>
+              <td><code>4.918 ms</code></td>
+              <td><code>6.124 ms</code></td>
+              <td><code>163 FPS</code></td>
+              <td data-i18n-html="pwr_val_mx"><code>N/A</code> for dGPU（<code>nvidia-smi</code> 為 <code>[N/A]</code>；RAPL <code>10.16 W</code> 僅含 CPU/SoC）</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p data-i18n-html="bench_pwr_note" style="margin:12px 0 0;color:var(--text-dim);font-size:0.86rem;line-height:1.68;"><strong>功耗量測口徑說明：</strong>在此 Intel TGL 筆電上，<code>/sys/class/powercap/intel-rapl:0/energy_uj</code> 量測的是 Intel CPU/SoC 封裝功耗（需讀取權限／<code>sudo</code>；包含內顯 <strong>Iris Xe</strong>，不含獨顯 <strong>MX330</strong>）。在 Iris Xe 上開啟 Offload + Pass 7B 僅多出 <code>+0.35 W</code>（<code>+1.7%</code>）、<code>+1.892 ms</code> VBlank 合成延遲（每 2× 輸出幀 <code>+0.952 ms</code>）與 <code>+7.25 MB</code> 顯存。<code>cedryu-bench</code> 與 <code>cedryud</code> 在 <code>rapl:package-0</code> 搭配非 Intel 獨顯時會自動抑制 <code>FPS/W</code> 計算。</p>
     </section>
 
     <section class="section" id="downloads">
@@ -1032,6 +1080,22 @@
         th_mode: '執行模式 / 顯存',
         th_fmt: 'Swapchain 格式',
         th_res: '實測結果',
+        bench_sub_real: '實機圖層執行（Real-World Layer Runs）',
+        bench_sub_pwr: '<code>cedryu-bench</code> 720p 延遲與功耗實測（1280×720 → 1280×720，<code>--frames 120</code>）',
+        th_cfg: '配置',
+        th_vram: '私有顯存',
+        th_newf: '新幀 (1+2+3)',
+        th_interp: 'VBlank 合成',
+        th_avg: '2× 平均成本',
+        th_maxfps: '極限吞吐',
+        th_pwr: '功耗與 FPS/W (<code>rapl:package-0</code>)',
+        pwr_cfg_xe: 'Intel Iris Xe (Stage 1–3)',
+        pwr_cfg_xe7b: 'Intel Iris Xe (Offload + Pass 7B)',
+        pwr_cfg_mx: 'NVIDIA MX330 (Stage 1–3)',
+        pwr_val_xe: '<code>20.72 W</code>（<code>7.9</code> max · <code>2.9</code> @60 · <code>4.3</code> @90，SoC 含 iGPU）',
+        pwr_val_xe7b: '<code>21.07 W</code>（<code>6.7</code> max · <code>2.8</code> @60 · <code>4.3</code> @90，SoC 含 iGPU）',
+        pwr_val_mx: '<code>N/A</code> for dGPU（<code>nvidia-smi</code> 為 <code>[N/A]</code>；RAPL <code>10.16 W</code> 僅含 CPU/SoC）',
+        bench_pwr_note: '<strong>功耗量測口徑說明：</strong>在此 Intel TGL 筆電上，<code>/sys/class/powercap/intel-rapl:0/energy_uj</code> 量測的是 Intel CPU/SoC 封裝功耗（需讀取權限／<code>sudo</code>；包含內顯 <strong>Iris Xe</strong>，不含獨顯 <strong>MX330</strong>）。在 Iris Xe 上開啟 Offload + Pass 7B 僅多出 <code>+0.35 W</code>（<code>+1.7%</code>）、<code>+1.892 ms</code> VBlank 合成延遲（每 2× 輸出幀 <code>+0.952 ms</code>）與 <code>+7.25 MB</code> 顯存。<code>cedryu-bench</code> 與 <code>cedryud</code> 在 <code>rapl:package-0</code> 搭配非 Intel 獨顯時會自動抑制 <code>FPS/W</code> 計算。',
         dl_h2: '下載 v0.3.2 發行套件',
         compat_msg: '<strong>glibc 2.39+ 相容性提示：</strong>官方預編檔建置於 Ubuntu 24.04（相容 SteamOS、Arch、Fedora、Bazzite、Ubuntu 24.04+）。若您使用 Ubuntu 22.04 或 Debian 12，請改以原始碼執行 <code>./install.sh</code>。',
         dl1_t: 'SteamOS / 通用 Tarball',
@@ -1095,6 +1159,22 @@
         th_mode: 'Mode / VRAM',
         th_fmt: 'Swapchain Format',
         th_res: 'Result',
+        bench_sub_real: 'Real-World Layer Runs',
+        bench_sub_pwr: '<code>cedryu-bench</code> 720p Latency &amp; Power Efficiency (1280×720 → 1280×720, <code>--frames 120</code>)',
+        th_cfg: 'Configuration',
+        th_vram: 'Private VRAM',
+        th_newf: 'New Frame (1+2+3)',
+        th_interp: 'VBlank Interp',
+        th_avg: '2× Avg Cost',
+        th_maxfps: 'Max FPS',
+        th_pwr: 'Power &amp; FPS/W (<code>rapl:package-0</code>)',
+        pwr_cfg_xe: 'Intel Iris Xe (Stage 1–3)',
+        pwr_cfg_xe7b: 'Intel Iris Xe (Offload + Pass 7B)',
+        pwr_cfg_mx: 'NVIDIA MX330 (Stage 1–3)',
+        pwr_val_xe: '<code>20.72 W</code> (<code>7.9</code> max · <code>2.9</code> @60 · <code>4.3</code> @90, SoC pkg incl. iGPU)',
+        pwr_val_xe7b: '<code>21.07 W</code> (<code>6.7</code> max · <code>2.8</code> @60 · <code>4.3</code> @90, SoC pkg incl. iGPU)',
+        pwr_val_mx: '<code>N/A</code> for dGPU (<code>nvidia-smi</code> reports <code>[N/A]</code>; RAPL <code>10.16 W</code> covers CPU/SoC only)',
+        bench_pwr_note: '<strong>Power Measurement Scope:</strong> On this Intel TGL laptop, <code>/sys/class/powercap/intel-rapl:0/energy_uj</code> measures the Intel CPU/SoC package (requires read permission / <code>sudo</code>; includes the integrated <strong>Iris Xe</strong> iGPU, excludes the discrete <strong>MX330</strong>). Enabling Offload + Pass 7B on Iris Xe adds <code>+0.35 W</code> (<code>+1.7%</code>), <code>+1.892 ms</code> VBlank synthesis (<code>+0.952 ms</code> per 2× output frame), and <code>+7.25 MB</code> VRAM. <code>cedryu-bench</code> and <code>cedryud</code> suppress <code>FPS/W</code> when <code>rapl:package-0</code> is paired with a non-Intel discrete GPU.',
         dl_h2: 'Download v0.3.2 Packages',
         compat_msg: '<strong>glibc 2.39+ Requirement:</strong> Prebuilt binaries are compiled on Ubuntu 24.04 (compatible with SteamOS, Arch, Fedora, Bazzite, and Ubuntu 24.04+). On Ubuntu 22.04 or Debian 12, build from source with <code>./install.sh</code>.',
         dl1_t: 'SteamOS / Portable Tarball',

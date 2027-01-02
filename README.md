@@ -33,6 +33,16 @@ Test environment: Linux dual-GPU laptop (NVIDIA GeForce MX330 `10de:1d16` + Inte
 | `sync2` (default) | `15.912 ms` | `9.428 ms` | `12.670 ms` | `79 FPS` |
 | Barrier v1 (`CEDRYU_FORCE_BARRIER_V1=1`) | `15.827 ms` | `9.424 ms` | `12.625 ms` | `79 FPS` |
 
+### `cedryu-bench` 720p Latency & Power Efficiency (1280×720 → 1280×720, `FlowScale: 0.50`, `--frames 120`)
+
+| Configuration | Private VRAM | New Frame (Pass 1+2+3) | VBlank Interp (Pass 3) | 2x Avg GPU Cost / Out | Max Throughput | Power & FPS/W (`rapl:package-0`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **Intel Iris Xe** (Stage 1–3) | `18.34 MB` | `7.381 ms` | `4.897 ms` | `6.139 ms` | `163 FPS` | `20.72 W` (`7.9` max / `2.9` @60 / `4.3` @90, SoC pkg incl. iGPU) |
+| **Intel Iris Xe** (Offload + Pass 7B) | `25.59 MB` | `7.393 ms` | `6.789 ms` | `7.091 ms` | `141 FPS` | `21.07 W` (`6.7` max / `2.8` @60 / `4.3` @90, SoC pkg incl. iGPU) |
+| **NVIDIA MX330** (Stage 1–3) | `18.18 MB` | `7.331 ms` | `4.918 ms` | `6.124 ms` | `163 FPS` | `N/A` for dGPU (`nvidia-smi` reports `[N/A]`; RAPL `10.16 W` covers CPU/SoC only) |
+
+> **Power Measurement Scope:** On this Intel TGL laptop, `/sys/class/powercap/intel-rapl:0/energy_uj` measures the Intel CPU/SoC package (requires read permission / `sudo`; includes the integrated **Iris Xe** iGPU, excludes the discrete **MX330**). Enabling Offload + Pass 7B on Iris Xe adds `+0.35 W` (`+1.7%`), `+1.892 ms` VBlank synthesis (`+0.952 ms` per 2x output frame), and `+7.25 MB` VRAM. `cedryu-bench` and `cedryud` suppress `FPS/W` when `rapl:package-0` is paired with a non-Intel discrete GPU.
+
 ### Real-World Layer Runs (1280×720, `blit=false`)
 
 | Workload | Mode / Profile | Swapchain Format | Present Mode | Result | Fallbacks |
