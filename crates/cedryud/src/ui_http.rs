@@ -12,11 +12,21 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use cedryu_governor::{compute_fps_per_watt, PowerSampler};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 const MAX_ACTIVE_CONNS: usize = 16;
 const MAX_BODY_BYTES: usize = 16_384;
+
+fn sample_system_power() -> (Option<f32>, Option<String>) {
+    static SAMPLER: OnceLock<Mutex<PowerSampler>> = OnceLock::new();
+    let lock = SAMPLER.get_or_init(|| Mutex::new(PowerSampler::discover()));
+    match lock.lock() {
+        Ok(mut guard) => (guard.sample_watts(), guard.source_name().map(str::to_string)),
+        Err(_) => (None, None),
+    }
+}
 
 pub fn resolve_ui_root(explicit: Option<&Path>) -> Option<PathBuf> {
     let mut candidates = Vec::new();
@@ -266,6 +276,7 @@ fn handle_http(
                 let (backend_id, backend_name, backend_hdr) =
                     display_backend_info(cedryu_layer::display::detect_preferred_backend());
                 let pg = crate::process_guard::scan_system_process_guard();
+                let (power_watts, power_source) = sample_system_power();
                 let shm_opt = TelemetryMmap::open_ro()
                     .ok()
                     .and_then(|m| m.read_consistent(8));
@@ -327,6 +338,11 @@ fn handle_http(
                         "pass12_ms": snap.pass12_us as f64 / 1000.0,
                         "pass3_vblank_ms": snap.pass3_vblank_us as f64 / 1000.0,
                         "vram_mb": snap.vram_kb as f64 / 1024.0,
+                        "power_watts": power_watts,
+                        "fps_per_watt": power_watts
+                            .filter(|_| active && !(power_source.as_deref() == Some("rapl:package-0") && snap.profile_id != 4))
+                            .map(|w| compute_fps_per_watt(snap.out_fps_x10 as f32 / 10.0, w)),
+                        "power_source": power_source,
                         "gpu_load_pct": snap.gpu_load_pct,
                         "frames": ext.frames,
                         "fallbacks": ext.fallbacks,
@@ -366,6 +382,9 @@ fn handle_http(
                         "pass12_ms": 0.0,
                         "pass3_vblank_ms": 0.0,
                         "vram_mb": 0.0,
+                        "power_watts": power_watts,
+                        "fps_per_watt": null,
+                        "power_source": power_source,
                         "gpu_load_pct": 0,
                         "frames": 0,
                         "fallbacks": 0,

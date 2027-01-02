@@ -71,6 +71,7 @@ name = "cedryud"
 version = "0.3.2"
 dependencies = [
  "cedryu-core",
+ "cedryu-governor",
  "cedryu-ipc",
  "cedryu-pacer",
  "cedryu-proxy",

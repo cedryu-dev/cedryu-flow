@@ -11,6 +11,7 @@ rust-version.workspace = true
 
 [dependencies]
 cedryu-core = { path = "../cedryu-core" }
+cedryu-governor = { path = "../cedryu-governor" }
 cedryu-ipc = { path = "../cedryu-ipc" }
 cedryu-pacer = { path = "../cedryu-pacer" }
 cedryu-proxy = { path = "../cedryu-proxy" }

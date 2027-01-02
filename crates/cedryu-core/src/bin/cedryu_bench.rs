@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 use ash::vk;
+use cedryu_governor::{compute_fps_per_watt, PowerSampler};
 use cedryuflow::{
-    cedryu_create, cedryu_destroy, cedryu_dispatch, CedryuDispatchInfo, CedryuHostInfo,
-    CEDRYU_ABI_VERSION,
+    cedryu_active_profile, cedryu_create, cedryu_destroy, cedryu_dispatch, CedryuDispatchInfo,
+    CedryuHostInfo, CEDRYU_ABI_VERSION,
 };
 use std::env;
 use std::fs::{self, File};
@@ -288,7 +289,8 @@ fn main() {
     if cfg.dst_w == 0 { cfg.dst_w = cfg.src_w; }
     if cfg.dst_h == 0 { cfg.dst_h = cfg.src_h; }
 
-    println!("=== Cedryu Flow v0.3.1 Benchmark ({}) ===",
+    println!("=== Cedryu Flow v{} Benchmark ({}) ===",
+        env!("CARGO_PKG_VERSION"),
         if external_mode { format!("External {} frames", frame_buffers.len()) } else { "Built-in Smoke".to_string() }
     );
 
@@ -574,6 +576,11 @@ fn main() {
         }
 
         if cfg.frames > 0 {
+            let mut power_sampler = PowerSampler::discover();
+            let _ = power_sampler.sample_watts(); // Prime RAPL energy counter
+            let mut hwmon_w_sum = 0.0_f64;
+            let mut hwmon_w_cnt = 0_u32;
+
             let mut sum_new_ms = 0.0;
             let mut sum_pass_ms = 0.0;
             let mut sum_interp_ms = 0.0;
@@ -583,12 +590,33 @@ fn main() {
                 sum_new_ms += run_step(si, sv, key_alpha, 1);
                 sum_pass_ms += run_step(si, sv, key_alpha, 0);
                 sum_interp_ms += run_step(si, sv, cfg.alpha, 0);
+                if !power_sampler.is_rapl() && i % 10 == 0 {
+                    if let Some(w) = power_sampler.sample_watts() {
+                        hwmon_w_sum += f64::from(w);
+                        hwmon_w_cnt += 1;
+                    }
+                }
             }
+            let avg_watts: Option<f32> = if power_sampler.is_rapl() {
+                power_sampler.sample_watts()
+            } else {
+                if let Some(w) = power_sampler.sample_watts() {
+                    hwmon_w_sum += f64::from(w);
+                    hwmon_w_cnt += 1;
+                }
+                if hwmon_w_cnt > 0 {
+                    Some((hwmon_w_sum / f64::from(hwmon_w_cnt)) as f32)
+                } else {
+                    None
+                }
+            };
+
             let avg_new = sum_new_ms / cfg.frames as f64;
             let avg_pass = sum_pass_ms / cfg.frames as f64;
             let avg_interp = sum_interp_ms / cfg.frames as f64;
             let avg_pair_per_out = (avg_new + avg_interp) * 0.5;
             let pass12_ms = (avg_new - avg_pass).max(0.0);
+            let max_fps = 1000.0 / avg_pair_per_out.max(0.01);
 
             println!(
                 "Resolution : {}x{} -> {}x{} (Upscale: {})",
@@ -603,8 +631,44 @@ fn main() {
             println!(
                 "2x Avg GPU Cost / Out  : {:.3} ms  (Max Engine Throughput: {:.0} FPS)",
                 avg_pair_per_out,
-                1000.0 / avg_pair_per_out.max(0.01)
+                max_fps
             );
+            let sensor_name = power_sampler.source_name().unwrap_or("unknown");
+            let active_profile = cedryu_active_profile(ctx);
+            if let Some(w) = avg_watts {
+                if power_sampler.is_rapl() && active_profile == 2 {
+                    println!(
+                        "Power / Efficiency     : N/A for dGPU ({:.2} W CPU/SoC only — excludes NVIDIA dGPU | sensor: {})",
+                        w, sensor_name
+                    );
+                } else if power_sampler.is_rapl() && active_profile != 4 {
+                    println!(
+                        "Power / Efficiency     : {:.2} W CPU/SoC package only (dGPU excluded if discrete | sensor: {})",
+                        w, sensor_name
+                    );
+                } else {
+                    let fps_w = compute_fps_per_watt(max_fps as f32, w);
+                    let scope = if power_sampler.is_rapl() {
+                        "SoC pkg incl. iGPU"
+                    } else {
+                        "device"
+                    };
+                    println!(
+                        "Power / Efficiency     : {:.2} W  ({:.1} FPS/W max | {:.1} FPS/W @60 | {:.1} FPS/W @90 | sensor: {}, {})",
+                        w,
+                        fps_w,
+                        compute_fps_per_watt(60.0, w),
+                        compute_fps_per_watt(90.0, w),
+                        sensor_name,
+                        scope
+                    );
+                }
+            } else {
+                println!(
+                    "Power / Efficiency     : N/A (sensor: {} — use sudo for Intel RAPL or unplug AC for BAT0)",
+                    power_sampler.source_name().unwrap_or("none")
+                );
+            }
         }
 
         if cfg.dump_ppm && !external_mode {

@@ -114,6 +114,7 @@ impl LoadGovernor {
 pub struct PowerSampler {
     hwmon_microwatt_path: Option<PathBuf>,
     rapl_microjoule_path: Option<PathBuf>,
+    source_label: Option<String>,
     last_energy_uj: Option<(u64, Instant)>,
 }
 
@@ -123,47 +124,91 @@ impl Default for PowerSampler {
     }
 }
 
+fn is_readable_u64(path: &Path) -> bool {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .is_some()
+}
+
 impl PowerSampler {
     pub fn discover() -> Self {
-        let mut hwmon_microwatt_path = None;
+        let mut gpu_hwmon: Option<(PathBuf, String)> = None;
+        let mut bat_hwmon: Option<(PathBuf, String)> = None;
+
         if let Ok(entries) = fs::read_dir("/sys/class/hwmon") {
             for entry in entries.flatten() {
                 let dir = entry.path();
-                let name = fs::read_to_string(dir.join("name"))
+                let raw_name = fs::read_to_string(dir.join("name"))
                     .unwrap_or_default()
                     .trim()
-                    .to_ascii_lowercase();
-                if matches!(name.as_str(), "amdgpu" | "i915" | "xe" | "nvidia") {
-                    for cand in ["power1_average", "power1_input"] {
-                        let p = dir.join(cand);
-                        if p.is_file() {
-                            hwmon_microwatt_path = Some(p);
-                            break;
-                        }
-                    }
+                    .to_string();
+                let name_lc = raw_name.to_ascii_lowercase();
+                let is_gpu = matches!(name_lc.as_str(), "amdgpu" | "i915" | "xe" | "nvidia");
+                let is_bat = name_lc.starts_with("bat") || matches!(name_lc.as_str(), "battery" | "cros_ec");
+                if !is_gpu && !is_bat {
+                    continue;
                 }
-                if hwmon_microwatt_path.is_some() {
-                    break;
+                for cand in ["power1_average", "power1_input"] {
+                    let p = dir.join(cand);
+                    if is_readable_u64(&p) {
+                        if is_gpu && gpu_hwmon.is_none() {
+                            gpu_hwmon = Some((p, format!("hwmon:{raw_name}")));
+                        } else if is_bat && bat_hwmon.is_none() {
+                            bat_hwmon = Some((p, format!("hwmon:{raw_name}")));
+                        }
+                        break;
+                    }
                 }
             }
         }
 
+        if let Some((path, label)) = gpu_hwmon {
+            return Self {
+                hwmon_microwatt_path: Some(path),
+                rapl_microjoule_path: None,
+                source_label: Some(label),
+                last_energy_uj: None,
+            };
+        }
+
         let rapl_candidate = Path::new("/sys/class/powercap/intel-rapl:0/energy_uj");
-        let rapl_microjoule_path = if rapl_candidate.is_file() {
-            Some(rapl_candidate.to_path_buf())
-        } else {
-            None
-        };
+        if is_readable_u64(rapl_candidate) {
+            return Self {
+                hwmon_microwatt_path: None,
+                rapl_microjoule_path: Some(rapl_candidate.to_path_buf()),
+                source_label: Some("rapl:package-0".to_string()),
+                last_energy_uj: None,
+            };
+        }
+
+        if let Some((path, label)) = bat_hwmon {
+            return Self {
+                hwmon_microwatt_path: Some(path),
+                rapl_microjoule_path: None,
+                source_label: Some(label),
+                last_energy_uj: None,
+            };
+        }
 
         Self {
-            hwmon_microwatt_path,
-            rapl_microjoule_path,
+            hwmon_microwatt_path: None,
+            rapl_microjoule_path: None,
+            source_label: None,
             last_energy_uj: None,
         }
     }
 
     pub fn is_available(&self) -> bool {
         self.hwmon_microwatt_path.is_some() || self.rapl_microjoule_path.is_some()
+    }
+
+    pub fn is_rapl(&self) -> bool {
+        self.rapl_microjoule_path.is_some()
+    }
+
+    pub fn source_name(&self) -> Option<&str> {
+        self.source_label.as_deref()
     }
 
     pub fn sample_watts(&mut self) -> Option<f32> {
